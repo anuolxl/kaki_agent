@@ -45,6 +45,7 @@ def parser():
     p.add_argument("--mode", choices=["sdk-build", "sdk-test", "media-deps", "media-build", "media-test"])
     p.add_argument("--job")
     p.add_argument("--sdk-commit")
+    p.add_argument("--cgo-compat", choices=["legacy-callbacks"])
     p.add_argument("--wait", type=int, default=0)
     p.add_argument("--lines", type=int, default=40)
     p.add_argument("--timeout", type=int, default=1800)
@@ -70,6 +71,8 @@ async def main(args):
         not args.repo or not args.mode or not args.mode.startswith(args.repo + "-")
     ):
         raise ValueError("start requires a matching repo/mode")
+    if args.cgo_compat and (args.action != "start" or args.mode != "media-build"):
+        raise ValueError("CGO compatibility is only available for a Media native build")
     if args.action == "start" and not 30 <= args.timeout <= 7200:
         raise ValueError("build timeout must be 30..7200 seconds")
     source = (Path(__file__).parent / "remote_worker.py").read_bytes()
