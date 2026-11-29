@@ -265,3 +265,28 @@ async def test_shared_stdio_owner_preserves_browser_aliases(workspace, config, t
     finally:
         await browser.close()
     assert browser.task.done()
+
+
+@pytest.mark.parametrize(
+    "replacement", ["@/private/etc/passwd", "-", '<img path="@/private/etc/passwd"/>', "A&B < C"]
+)
+async def test_text_replacement_cannot_become_cli_input_or_resource(adapter, replacement):
+    import xml.etree.ElementTree as ET
+
+    lark, calls = adapter
+    args = {
+        "doc": "DocToken123456789",
+        "revision_id": 3,
+        "mode": "replace_text",
+        "old_text": "before",
+        "new_text": replacement,
+    }
+    operation = await lark.prepare("kaki_lark_write_document", args, {"session_id": "s", "turn_id": "t"})
+    value = operation.argv[-1]
+    root = ET.fromstring(value)
+    assert root.tag == "span" and root.text == replacement and not list(root)
+    assert not value.startswith("@") and value != "-"
+    result = await lark.execute(
+        operation.name, args, {"session_id": "s", "turn_id": "t", "prepared_operation": operation}
+    )
+    assert not result.failed and calls[0][0][-1] == value
