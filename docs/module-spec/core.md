@@ -149,3 +149,7 @@ Tests cover across-iteration and within-batch stops, canonical argument ordering
 ## v0.6 Lark MCP
 
 The optional Lark document adapter, shared stdio owner, tool arguments, draft/receipt JSON defaults and compatibility are defined in [lark.md](lark.md). Runtime now owns lark/lark_warning/_lark_attempted; initialization connects both supported backends when eager, App connects before accepting a main task, and close releases both. ToolRegistry accepts optional lark=None and registers four narrow document tools after gateway discovery. Existing callers and old configs default to disabled. Tool timeouts, including outer asyncio deadlines, preserve uncertain=true for entered mutations; local reads remain non-mutating.
+
+## v0.6.2 pagination positions
+
+Public artifact/archive offsets are nonnegative character positions without a page-size maximum; read_file offsets are positive 1-based line positions. Limits remain independently bounded: file pages 1–2000 lines, artifact/archive pages 100–16000 characters (default8000). Exact next_offset/eof semantics and artifact/session/path checks are unchanged. This fixes rejection of valid positions above10000 for long sources. Small pages still avoid the independent4000-token visible-result cap; no claim of token-exact character sizes. No config/SQLite fields change. Schemas change deliberately, so a new process/version establishes a fresh PrefixGuard static baseline/cache key. Tests cover Unicode artifact/archive content and source lines beyond10000, EOF and invalid positions/page sizes.

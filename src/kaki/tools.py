@@ -74,7 +74,10 @@ def string(description=""):
 
 
 def integer(description="", minimum=0, maximum=10000):
-    return {"type": "integer", "description": description, "minimum": minimum, "maximum": maximum}
+    schema = {"type": "integer", "description": description, "minimum": minimum}
+    if maximum is not None:
+        schema["maximum"] = maximum
+    return schema
 
 
 class ToolRegistry:
@@ -237,7 +240,11 @@ class ToolRegistry:
             Tool(
                 "kaki_read_file",
                 "Read UTF-8 file with line numbers, SHA256 and pagination. Read before editing.",
-                {"path": string(), "offset": integer("1-based line", 1), "limit": integer("lines", 1, 2000)},
+                {
+                    "path": string(),
+                    "offset": integer("1-based line", 1, None),
+                    "limit": integer("lines", 1, 2000),
+                },
                 ["path"],
                 "READ",
                 self.read,
@@ -329,7 +336,11 @@ class ToolRegistry:
             Tool(
                 "kaki_archive_read",
                 "Read an exact paginated lossless history archive, using an opaque archive_ref.",
-                {"archive_ref": string(), "offset": integer(), "limit": integer("characters", 100, 16000)},
+                {
+                    "archive_ref": string(),
+                    "offset": integer("0-based character position", 0, None),
+                    "limit": integer("characters", 100, 16000),
+                },
                 ["archive_ref"],
                 "READ",
                 self.archive_read,
