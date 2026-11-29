@@ -81,6 +81,7 @@ class AgentLoop:
         window = await rt.context.assemble(
             session, history, user, definitions, recovery=recovery, request=request
         )
+        cache_boundary = window.metadata.get("cache_boundary")
         for required in window.metadata.get("skill_required_tools", {}).values():
             rt.tools.activate(required)
         await rt.emit(
@@ -136,6 +137,7 @@ class AgentLoop:
             updated = await rt.context.rebalance(session, window, definitions)
             if updated is not window:
                 window = updated
+                cache_boundary = "active_rebalance"
                 await rt.emit(
                     "context.compacted", turn, window.metadata | {"estimated_tokens": window.estimated_tokens}
                 )
@@ -143,24 +145,25 @@ class AgentLoop:
             draft_text = ""
             try:
                 # 等待完整响应，流式 token 只是 UI 草稿，不能作为执行指令。
+                await rt.context.remember_projection(session, window)
                 response = await rt.provider.complete(
-                    window.messages, definitions, turn_id=turn, kind="main", on_delta=on_delta
+                    window.messages,
+                    definitions,
+                    turn_id=turn,
+                    kind="main",
+                    on_delta=on_delta,
+                    cache_scope=session,
+                    cache_boundary=cache_boundary,
                 )
+                cache_boundary = None
             except ProviderError as exc:
                 if exc.category == "context_overflow" and not exc.partial and compressions < 2:
-                    from .context.history import shrink_tool_text
-
-                    reduced, elided = shrink_tool_text(window.messages, 3)
-                    if elided:
-                        window.messages = reduced
-                        compressions += 1
-                        iteration -= 1
-                        await rt.emit(
-                            "context.compacted",
-                            turn,
-                            {"reason": "provider_context_overflow", "elided_tool_results": elided},
-                        )
-                        continue
+                    window = await rt.context.recover_overflow(session, window, definitions)
+                    cache_boundary = "provider_context_overflow"
+                    compressions += 1
+                    iteration -= 1
+                    await rt.emit("context.compacted", turn, {"reason": cache_boundary})
+                    continue
                 raise
             if response.tool_calls:
                 # 完整 assistant 输出与所有 planned 调用先落库，关闭“执行了却没有意图记录”的窗口。
@@ -227,16 +230,22 @@ class AgentLoop:
 
                 # 每项观察立即提交；允许安全读并发，其余副作用串行。
                 results = await rt.tools.execute_many(response.tool_calls, ctx, started, completed)
+                reminders = []
                 for call, result in zip(response.tool_calls, results, strict=True):
                     window.messages.append(observations[call.id])
                     if result.denied:
                         from dataclasses import replace
 
-                        window.messages[-1] = replace(
-                            window.messages[-1],
-                            content=window.messages[-1].content
-                            + "\n[Kaki] 此操作被权限策略拒绝。不得通过其他工具绕过，不得声称已经执行或验证。",
+                        reminder = (
+                            "\n[Kaki] 此操作被权限策略拒绝。不得通过其他工具绕过，不得声称已经执行或验证。"
                         )
+                        if rt.config.prompt_cache.enabled:
+                            reminders.append(reminder)
+                        else:
+                            window.messages[-1] = replace(
+                                window.messages[-1],
+                                content=window.messages[-1].content + reminder,
+                            )
                         continue
                     if result.failed and not any(
                         t in result.text.lower() for t in ["timeout", "timed out", "429", "rate limit"]
@@ -249,19 +258,34 @@ class AgentLoop:
                     if hard_count >= 2 and hard_nudges < 2:
                         from dataclasses import replace
 
-                        window.messages[-1] = replace(
-                            window.messages[-1],
-                            content=window.messages[-1].content
-                            + "\n[Kaki] 同名工具连续硬失败，请分析原因并更换方法。",
-                        )
+                        reminder = "\n[Kaki] 同名工具连续硬失败，请分析原因并更换方法。"
+                        if rt.config.prompt_cache.enabled:
+                            reminders.append(reminder)
+                        else:
+                            window.messages[-1] = replace(
+                                window.messages[-1],
+                                content=window.messages[-1].content + reminder,
+                            )
                         hard_count = 0
                         hard_nudges += 1
+                if reminders:
+                    window.messages[-1] = await rt.context.append_context(
+                        session, window.messages[-1], "\n".join(reminders)
+                    )
                 # 切分支后规则可能已变：先重读前缀与Skill，再进入下一轮模型判断。
                 if refresh_context:
                     if request:
                         request.rewrite.queries["code"] = [request.original_text]
                     system, metadata = await rt.context.prefix(user, recovery, request)
-                    window.messages[0] = system
+                    if rt.config.prompt_cache.enabled:
+                        frame = metadata.pop("_prompt_context")
+                        window.messages[-1] = await rt.context.append_context(
+                            session,
+                            window.messages[-1],
+                            "# Updated workspace context; supersedes older background\n" + frame,
+                        )
+                    else:
+                        window.messages[0] = system
                     window.metadata.update(metadata, workspace_context_refreshed=True)
                     refresh_context = False
                     await rt.emit(
@@ -303,9 +327,13 @@ class AgentLoop:
                     continue
                 if previous_tools and nudges < cfg.post_tool_empty_max_nudges:
                     nudges += 1
-                    window.messages.append(
-                        Message("user", "根据已有工具结果继续完成任务，或给出明确结果；不要返回空正文。")
-                    )
+                    reminder = "根据已有工具结果继续完成任务，或给出明确结果；不要返回空正文。"
+                    if rt.config.prompt_cache.enabled:
+                        window.messages[-1] = await rt.context.append_context(
+                            session, window.messages[-1], reminder
+                        )
+                    else:
+                        window.messages.append(Message("user", reminder))
                     previous_tools = False
                     continue
                 if empty_retries < cfg.empty_content_max_retries:
@@ -330,14 +358,29 @@ class AgentLoop:
         )
         text = "本轮达到迭代上限，已保存确定的执行记录；请检查文件与未完成事项后继续。"
         try:
-            window = await rt.context.rebalance(session, window, definitions)
+            updated = await rt.context.rebalance(session, window, definitions)
+            if updated is not window:
+                cache_boundary = "active_rebalance"
+            window = updated
+            if rt.config.prompt_cache.enabled:
+                window.messages[-1] = await rt.context.append_context(
+                    session, window.messages[-1], prompt.content
+                )
+                updated = await rt.context.rebalance(session, window, definitions)
+                if updated is not window:
+                    cache_boundary = "active_rebalance"
+                window = updated
+                await rt.context.remember_projection(session, window)
             response = await rt.provider.complete(
-                [*window.messages, prompt],
-                None,
+                window.messages if rt.config.prompt_cache.enabled else [*window.messages, prompt],
+                definitions if rt.config.prompt_cache.enabled else None,
                 max_tokens=min(2048, cfg.max_tokens),
                 turn_id=turn,
                 kind="finalize",
                 on_delta=on_delta,
+                tool_choice="none",
+                cache_scope=session,
+                cache_boundary=cache_boundary,
             )
             if response.text and not response.tool_calls:
                 text = response.text

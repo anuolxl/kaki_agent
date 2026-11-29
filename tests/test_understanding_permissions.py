@@ -210,7 +210,7 @@ async def test_clarification_same_turn_raw_input_preserved_and_single_model_budg
         assert [m.content for m in messages if m.role == "user"] == ["修改它", "a.py中的double函数"]
         assert len({m.turn_id for m in messages}) == 1
         assert [c[2]["kind"] for c in p.calls] == ["understanding", "main"]
-        assert p.calls[-1][0][-1].content == "修改它"
+        assert [m.content for m in p.calls[-1][0] if m.role == "user"] == ["修改它", "a.py中的double函数"]
     finally:
         await rt.close()
 
@@ -284,7 +284,9 @@ async def test_model_decide_ambiguity_skips_preflight_but_not_permissions(worksp
         result = await rt.run("修改它")
         assert result.status == "completed"
         assert not await rt.store.run("decisions", result.turn_id)
-        assert len(p.calls) == 1 and "unresolved" in p.calls[0][0][0].content
+        assert len(p.calls) == 1
+        assert "unresolved" not in p.calls[0][0][0].content
+        assert "unresolved" in json.dumps(p.calls[0][0][-1].prompt_context, ensure_ascii=False)
     finally:
         await rt.close()
 

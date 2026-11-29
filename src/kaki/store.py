@@ -275,17 +275,67 @@ class Store:
                 reserves[json.loads(row["payload"])["message_id"]] = max(
                     value, usage.get("reasoning_tokens", 0)
                 )
+        contexts = {}
+        for event in self.db.execute(
+            "SELECT payload FROM events WHERE session_id=? AND type='prompt.context' ORDER BY seq", (session,)
+        ):
+            frame = json.loads(event["payload"])
+            contexts[frame["message_id"]] = frame["blocks"]
         result = []
         for row in self.db.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (session,)):
             p = json.loads(row["payload"])
             if p.get("native_token_reserve") is None and row["id"] in reserves:
                 p["native_token_reserve"] = reserves[row["id"]]
+            if row["id"] in contexts:
+                p["prompt_context"] = contexts[row["id"]]
             result.append(
                 Message(
                     **p, id=row["id"], session_id=session, turn_id=row["turn_id"], created_at=row["created"]
                 )
             )
         return result
+
+    def _prompt_context(self, session: str, message_id: int, blocks: dict):
+        # INVARIANT: 只追加派生上下文事件，不修改用户原文、工具结果或已存在的前缀块。
+        row = self.db.execute(
+            "SELECT turn_id,payload,seq FROM messages WHERE session_id=? AND id=?", (session, message_id)
+        ).fetchone()
+        if row is None or set(blocks) - {"before", "after"}:
+            raise KakiError("上下文锚点或位置无效")
+        message = Message(**json.loads(row["payload"]), id=message_id, turn_id=row["turn_id"])
+        previous = self.db.execute(
+            "SELECT payload FROM events WHERE session_id=? AND type='prompt.context' AND json_extract(payload,'$.message_id')=? ORDER BY seq DESC LIMIT 1",
+            (session, message_id),
+        ).fetchone()
+        if previous:
+            message.prompt_context = json.loads(previous["payload"])["blocks"]
+        if message.tool_calls and blocks.get("after"):
+            raise KakiError("不能在assistant调用和工具结果之间插入上下文")
+        if message.role == "tool" and blocks.get("after"):
+            parent = self.db.execute(
+                "SELECT payload,seq FROM messages WHERE session_id=? AND role='assistant' AND seq<? ORDER BY seq DESC LIMIT 1",
+                (session, row["seq"]),
+            ).fetchone()
+            calls = json.loads(parent["payload"]).get("tool_calls", []) if parent else []
+            if not calls or calls[-1]["id"] != message.tool_call_id:
+                raise KakiError("上下文只能追加到完整工具批次的最后一个声明结果之后")
+        for position, values in blocks.items():
+            if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+                raise KakiError("上下文块必须为文本数组")
+            previous = message.prompt_context.get(position, [])
+            if values[: len(previous)] != previous:
+                raise KakiError("禁止改写已保存的模型前缀上下文")
+        if any(k not in blocks for k in message.prompt_context):
+            raise KakiError("禁止删除已保存的模型前缀上下文")
+        if blocks != message.prompt_context:
+            with self.db:
+                self._event(
+                    session,
+                    message.turn_id,
+                    "prompt.context",
+                    {"version": 1, "message_id": message_id, "blocks": blocks},
+                )
+        return blocks
 
     def _commit_model(self, session: str, turn: str, response: ModelResponse) -> tuple[Message, list[dict]]:
         # 把完整 assistant 输出和所有 planned tool_runs 原子提交，确保先有意图再执行工具。

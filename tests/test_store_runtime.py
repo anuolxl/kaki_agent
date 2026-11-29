@@ -158,7 +158,8 @@ async def test_ask_user_answer_and_iteration_limit(workspace, config):
         await rt.initialize()
         r = await rt.run("询问颜色")
         assert r.status == "interrupted" and r.stop_reason == "iteration_limit"
-        assert model.calls[-1][1] is None
+        assert model.calls[-1][1] == model.calls[0][1]
+        assert model.calls[-1][2]["tool_choice"] == "none"
         assert "蓝" in (await rt.store.run("messages", rt.session_id))[-2].content
     finally:
         await rt.close()

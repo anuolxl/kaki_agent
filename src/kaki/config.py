@@ -191,6 +191,12 @@ class SkillOptions(Options):
     catalog_max: int = Field(default=40, ge=1, le=200)
 
 
+class PromptCacheOptions(Options):
+    enabled: bool = True
+    strict: bool = True
+    send_key: bool = True
+
+
 class IntentOptions(Options):
     # 意图识别策略可独立选择，不能据此给工具授予权限。
     strategy: Literal["rules", "llm", "hybrid"] = "hybrid"
@@ -260,6 +266,7 @@ class Config(Options):
     runtime: RuntimeOptions = Field(default_factory=RuntimeOptions)
     tools: ToolsOptions = Field(default_factory=ToolsOptions)
     skill_forge: SkillOptions = Field(default_factory=SkillOptions)
+    prompt_cache: PromptCacheOptions = Field(default_factory=PromptCacheOptions)
     understanding: UnderstandingOptions = Field(default_factory=UnderstandingOptions)
     permissions: PermissionOptions = Field(default_factory=PermissionOptions)
 

@@ -1,6 +1,8 @@
-# Kaki v0.3 核心契约
+# Kaki 核心契约（当前v0.5）
 
 此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，每个 Git 工作区最多单活跃 Turn；边界检查不是 OS 沙箱。
+
+**v0.5当前差量优先阅读：[稳定请求前缀契约](prompt-cache.md)。** 默认启用固定developer头、全量允许工具Schema规范化、锚定且可重放的任务上下文、跨Turn窗口投影和发送前漂移门禁。本文下方v0.3/v0.4历史策略中“系统提示注入动态检索”“发现后才加载Schema”“收尾移除工具”在稳定模式下由该契约替代；权限与原始会话事实契约继续有效。
 
 ## 配置和兼容
 
@@ -14,6 +16,7 @@ Config 接受 camelCase/snake_case；优先级 CLI > 非空 KAKI_ 双下划线�
 |---|---|---|
 | Workspace | root/state/id；knowledge_roots/rule_files=[] | root 是 Git 规范根；id 为路径 SHA256 前16位，Workspace.resolve 构造。移动目录改变作用域 |
 | Message | role必填，content=''，id=0，session_id/turn_id=''，tool_calls/native_items/parts/artifacts=[]，tool_call_id=None，created_at=UTC | Store._append 赋数据库ID和作用域，payload不含内部ID/时间；native_items保留Responses原生输出顺序，parts是图片引用，artifacts是完整输出引用 |
+| Message.prompt_context | before/after文本数组映射，默认{} | v0.5派生上下文，独立prompt.context事件重放；不写入canonical payload，wire按锚点发送developer块；完整字段与构造/验证见prompt-cache.md |
 | ToolCall | id/name/arguments必填 | id是模型 call_id，不等于执行run_id；Provider完整终事件后构造 |
 | ToolResult | text必填，failed=False，artifacts/parts/touched_paths=[]，exit_code=None | 工具真实观测；ToolRegistry限制可见Token，原大输出入附件，Store连同Message提交 |
 | ModelResponse | text=''，tool_calls/native_items=[]，usage={}，finish_reason='completed'，model/call_id/provider_id='' | Provider.complete构造，call_id是本地调用ID，provider_id是上游response ID；截断工具请求不得执行 |
@@ -50,7 +53,7 @@ Turn活跃态queued/running/waiting_user；终态completed/interrupted/cancelled
 ## 模块接口
 
 - Runtime.initialize(resume,connect_browser=True)/ensure_browser/submit(text,request_id)->Task/run(...)->TurnResult/answer(question_id,text)/cancel/close。负责租约、before/after和唯一终态发布；interactive标记控制快照策略。App 用 connect_browser=False 打开历史，首次发送才连接 MCP，普通 TUI 保持原行为。close 先标记 closed 再取消，不在进程退出时启动新的 after 快照，记录明确警告；普通停止本轮仍执行正常收尾。恢复机制仍处理强制退出留下的 UNKNOWN。
-- RightCodeProvider.complete(messages,tools,model,max_tokens,turn_id,kind,on_delta,tool_choice,max_attempts=4)->ModelResponse；close。理解调用固定max_attempts=1，外层10秒deadline；主调用保留原有限重试。delta仅展示，完整终事件后才允许工具执行。
+- RightCodeProvider.complete(messages,tools,model,max_tokens,turn_id,kind,on_delta,tool_choice,max_attempts=4,cache_scope='',cache_boundary=None)->ModelResponse；close。理解调用固定max_attempts=1，外层10秒deadline；主调用保留原有限重试。delta仅展示，完整终事件后才允许工具执行。稳定模式在发送前检查相同scope的追加关系；主模型/收尾使用Session，理解/Curator使用Turn，固定头还跨scope校验。
 - ContextEngine.assemble(session,history,user,tools,force,recovery)->AssembledContext；rebalance(session,window,tools)；after_turn。所有历史选择经闭包/预算门。
 - ToolRegistry.prepare/execute/execute_many：先规范化参数、校验Schema/路径和能力、等待必要授权，再校验真实目标及写入前hash、捕获必要before快照、mark_running和实际I/O；safe READ预检串行、执行最多4并发，其他串行；每个完成立即落库。无权限服务默认拒绝。ToolResult新增executed=True、denied=False、decision_id=None；拒绝/预检失败改executed=false，只有实际进入工具实现才为true。测试证据还必须满足executed，不能由拒绝结果生成verification。
 - BrowserMcp.start/call/close：专用owner task持有stdio/ClientSession，队列串行，独立项目profile，文本/图片/结构化错误规范化。

@@ -56,29 +56,33 @@ class ContextEngine:
         )
         rules_task = asyncio.to_thread(self.rules.segment)
         (memory, mm), (skills, sm), rules = await asyncio.gather(memory_task, skill_task, rules_task)
-        text = "\n\n---\n\n".join(
-            x
-            for x in [
-                IDENTITY,
-                f"工作目录：{self.workspace.root}\n状态目录：{self.workspace.state}",
-                f"# Current execution policy\npermissions.mode={self.config.permissions.mode}。"
-                "只描述当前可用能力，不把未开放工具说成可以执行。模型意图和改写不能授权。"
-                "执行命令优先kaki_git和kaki_command可信profile，普通测试/格式化用kaki_exec；不支持任意Shell字符串/管道/重定向。"
-                "遇到工具缺失先调用kaki_capabilities或kaki_tool_search核对；ask_user回答不会安装或开启不存在的工具。"
-                "规则中出现bash doctor时，查找freshness profile；不要因没有名为bash的工具就直接宣告阻塞。"
-                "浏览器任意JavaScript、run_code/evaluate、安装和本地文件上传未开放。"
-                "read_only模式不允许文件写入、运行测试或浏览器交互；其他模式下超出当前任务范围应等待明确授权。",
-                rules,
-                memory,
-                skills,
-                recovery,
-                request.prompt() if request else "",
-            ]
-            if x
-        )
+        segments = [
+            IDENTITY,
+            f"工作目录：{self.workspace.root}\n状态目录：{self.workspace.state}",
+            f"# Current execution policy\npermissions.mode={self.config.permissions.mode}。"
+            "只描述当前可用能力，不把未开放工具说成可以执行。模型意图和改写不能授权。"
+            "执行命令优先kaki_git和kaki_command可信profile，普通测试/格式化用kaki_exec；不支持任意Shell字符串/管道/重定向。"
+            "遇到工具缺失先调用kaki_capabilities或kaki_tool_search核对；ask_user回答不会安装或开启不存在的工具。"
+            "规则中出现bash doctor时，查找freshness profile；不要因没有名为bash的工具就直接宣告阻塞。"
+            "浏览器任意JavaScript、run_code/evaluate、安装和本地文件上传未开放。"
+            "read_only模式不允许文件写入、运行测试或浏览器交互；其他模式下超出当前任务范围应等待明确授权。",
+            rules,
+            memory,
+            skills,
+            recovery,
+            request.prompt() if request else "",
+        ]
+        separator = "\n\n---\n\n"
+        text = separator.join(x for x in segments if x)
+        dynamic = {}
+        if self.config.prompt_cache.enabled:
+            # 固定身份/执行策略可复用；检索、规则、路径和任务理解留在当前用户消息的锚点。
+            text = separator.join([segments[0], segments[2]])
+            dynamic["_prompt_context"] = separator.join(x for x in [segments[1], *segments[3:]] if x)
         return Message("system", text), {
             **mm,
             **sm,
+            **dynamic,
             **({"understanding": request.metadata()} if request else {}),
         }
 
@@ -91,7 +95,7 @@ class ContextEngine:
             d.max_tokens,
             count_text(system.content),
             count_text(json.dumps(tools, ensure_ascii=False)),
-            count_text(user.content),
+            count_text(user.content) + count_text(json.dumps(user.prompt_context, ensure_ascii=False)),
             margin,
         )
 
@@ -126,16 +130,33 @@ class ContextEngine:
                     extra.append(mem)
             else:
                 raise ContextOverflow("未知memory_sections：" + section)
-        fixed = replace(system, content=system.content + ("\n\n" + "\n\n".join(extra) if extra else ""))
+        fixed = system
+        if extra:
+            if self.config.prompt_cache.enabled:
+                user = replace(
+                    user,
+                    prompt_context={
+                        **user.prompt_context,
+                        "before": [*user.prompt_context.get("before", []), "\n\n".join(extra)],
+                    },
+                )
+            else:
+                fixed = replace(system, content=system.content + "\n\n" + "\n\n".join(extra))
         # 预算处理只生成投影；原生 reasoning 的保留项不改写，避免改变它们的历史前缀。
         projected = history
+        paged_context = []
+        if self.config.prompt_cache.enabled and estimate([fixed, *closed, user], tools) > budget.input_limit:
+            # 旧任务的检索投影可整块分页；用户原文和opaque协议项继续原样保留。
+            paged_context = [m.id for m in history if m.prompt_context]
+            projected = [replace(m, prompt_context={}) if m.prompt_context else m for m in history]
+            closed = canonical(projected, list(ids))
         if estimate([fixed, *closed, user], tools) > budget.input_limit and not any(
             item.get("type") == "reasoning" for m in closed for item in m.native_items
         ):
             # Protected early turns can contain arbitrarily many large observations.
             # Preserve their user constraints and complete call pairs, but page older
             # tool bodies out of the active window; archive the exact source below.
-            projected, _ = shrink_tool_text(history, 3)
+            projected, _ = shrink_tool_text(projected, 3)
         selected, validation = trim(
             projected,
             list(ids),
@@ -177,6 +198,7 @@ class ContextEngine:
                 "included_ids": [m.id for m in selected],
                 "elided_tool_ids": elided,
                 "paged_exchange_ids": paged,
+                "paged_context_ids": paged_context,
                 "plan": asdict(plan),
             },
         )
@@ -193,13 +215,29 @@ class ContextEngine:
         request=None,
     ) -> AssembledContext:
         # 接单时生成 manifest/相关度并选择快路或 Curator；遗漏事实仍可回查，不删除源消息。
+        state = await self.store.run("context_get", session)
+        projection = state["plan"].get("cache_projection") if self.config.prompt_cache.enabled else None
+        if projection:
+            # 延续上次实际发送的窗口，不在下轮无意恢复已分页内容、打断可复用前缀。
+            keep = set(projection["message_ids"])
+            history = [m for m in history if m.id in keep or m.id > projection["last_message_id"]]
+            history = [
+                replace(m, prompt_context={}) if m.id in projection.get("paged_context_ids", []) else m
+                for m in history
+            ]
+            history = [
+                shrink_tool_text([m], 0)[0][0] if m.id in projection.get("elided_tool_ids", []) else m
+                for m in history
+            ]
         system, meta = await self.prefix(user, recovery, request)
+        frame = meta.pop("_prompt_context", "")
+        if frame and not user.prompt_context.get("before"):
+            user = replace(user, prompt_context={**user.prompt_context, "before": [frame]})
         budget = self.budget(system, user, tools)
         if estimate([system, user], tools) > budget.input_limit:
             raise ContextOverflow(
                 f"当前请求、规则和工具定义本身超出窗口，无法通过删历史解决（允许输入{budget.input_limit}）"
             )
-        state = await self.store.run("context_get", session)
         manifest = state["manifest"]
         working = state["working"]
         from kaki.understanding.retrieval import fused_rank
@@ -224,7 +262,7 @@ class ContextEngine:
                 "relevance": score,
             }
         await self.store.run("context_set", session, manifest=manifest)
-        history_tokens = sum(x["tokens"] for x in manifest.values() if isinstance(x, dict) and "tokens" in x)
+        history_tokens = estimate(history, []) if history else 0
         plan = ContextPlan(
             include_message_ids=[m.id for m in history],
             working_state_injection=json.dumps(working, ensure_ascii=False) if working else "",
@@ -254,6 +292,7 @@ class ContextEngine:
             assembled.metadata.update(path="fallback", **fallback)
         selected = set(assembled.metadata["included_ids"])
         elided = set(assembled.metadata.get("elided_tool_ids", []))
+        elided |= set(assembled.metadata.get("paged_context_ids", []))
         dropped = [
             m.id
             for m in history
@@ -271,11 +310,71 @@ class ContextEngine:
             history_tokens=history_tokens,
             context_window=budget.context_length,
             input_limit=budget.input_limit,
+            current_user_id=user.id,
         )
+        if self.config.prompt_cache.enabled and user.id and user.turn_id:
+            # 预处理的真实澄清也进入首次主请求；下一Turn恢复时不会突然插入旧消息中间。
+            clarifications = [
+                m
+                for m in await self.store.run("messages", session)
+                if m.turn_id == user.turn_id and m.role == "user" and m.id > user.id
+            ]
+            assembled.messages.extend(clarifications)
+            assembled = await self.rebalance(session, assembled, tools)
+            assembled.estimated_tokens = estimate(assembled.messages, tools)
+        if self.config.prompt_cache.enabled:
+            if projection:
+                assembled.metadata["elided_tool_ids"] = sorted(
+                    set(assembled.metadata.get("elided_tool_ids", []))
+                    | set(projection.get("elided_tool_ids", []))
+                )
+                assembled.metadata["paged_context_ids"] = sorted(
+                    set(assembled.metadata.get("paged_context_ids", []))
+                    | set(projection.get("paged_context_ids", []))
+                )
+            if state["plan"].get("manual_cache_boundary"):
+                assembled.metadata["cache_boundary"] = "manual_compaction"
+            for message in assembled.messages:
+                if message.id and message.prompt_context:
+                    await self.store.run("prompt_context", session, message.id, message.prompt_context)
+            if selected != {m.id for m in history} or elided or assembled.metadata.get("paged_exchange_ids"):
+                assembled.metadata["cache_boundary"] = "history_compaction"
         await self.store.run("context_set", session, manifest=manifest, plan=assembled.metadata)
         self.last_metadata = assembled.metadata
         await self.curator.trace(session, user.turn_id, "context.assembled", assembled.metadata)
         return assembled
+
+    async def remember_projection(self, session, window):
+        if not self.config.prompt_cache.enabled:
+            return
+        ids = [m.id for m in window.messages if m.id]
+        window.metadata["cache_projection"] = {
+            "version": 1,
+            "message_ids": ids,
+            "last_message_id": max(ids, default=0),
+            "elided_tool_ids": [i for i in window.metadata.get("elided_tool_ids", []) if i in ids],
+            "paged_context_ids": [i for i in window.metadata.get("paged_context_ids", []) if i in ids],
+        }
+        await self.store.run("context_set", session, plan=window.metadata)
+
+    async def append_context(self, session: str, message: Message, text: str) -> Message:
+        # 系统提醒/分支规则更新只追加；恢复时按原锚点重放，不修改旧工具正文。
+        blocks = {**message.prompt_context, "after": [*message.prompt_context.get("after", []), text]}
+        if message.id:
+            await self.store.run("prompt_context", session, message.id, blocks)
+        return replace(message, prompt_context=blocks)
+
+    async def recover_overflow(self, session, window, tools):
+        # 网关实际窗口比本地估计小；仍走整组归档，不改写含reasoning的旧观察。
+        target = min(window.budget.input_limit - 256, int(estimate(window.messages, tools) * 0.85))
+        budget = replace(
+            window.budget, margin=window.budget.context_length - window.budget.reserved_output - target
+        )
+        reduced = await self.rebalance(session, replace(window, budget=budget), tools)
+        if estimate(reduced.messages, tools) >= estimate(window.messages, tools):
+            raise ContextOverflow("上游窗口溢出且没有可安全分页的完整交换")
+        reduced.metadata["cache_boundary"] = "provider_context_overflow"
+        return reduced
 
     async def rebalance(self, session: str, window: AssembledContext, tools: list[dict]) -> AssembledContext:
         # 每次调模型前复核活动窗口；原生 reasoning 的保留项不改正文，只移出完整旧交换。
@@ -286,7 +385,10 @@ class ContextEngine:
         original = messages[:]
         # First retain complete user turns when removing older, non-protected historical context.
         system = messages[0]
-        user_index = max(i for i, m in enumerate(messages) if m.role == "user")
+        user_index = next(
+            (i for i, m in enumerate(messages) if m.id and m.id == window.metadata.get("current_user_id")),
+            max(i for i, m in enumerate(messages) if m.role == "user"),
+        )
         history = messages[1:user_index]
         tail = messages[user_index:]
         protected = {m.id for g in self.protected_groups(history) for m in g}
@@ -297,6 +399,14 @@ class ContextEngine:
             removed = {m.id for m in drop}
             history = [m for m in history if m.id not in removed]
         messages = [system, *history, *tail]
+        paged_context = []
+        if self.config.prompt_cache.enabled and estimate(messages, tools) > window.budget.input_limit:
+            paged_context = [m.id for m in history if m.prompt_context]
+            messages = [
+                system,
+                *(replace(m, prompt_context={}) if m.prompt_context else m for m in history),
+                *tail,
+            ]
         if any(item.get("type") == "reasoning" for m in messages for item in m.native_items):
             # Editing an earlier tool body changes the prefix of later opaque
             # reasoning. Remove complete closed items instead; leave survivors exact.
@@ -315,6 +425,7 @@ class ContextEngine:
             and m.role != "system"
             and (
                 m.id not in retained
+                or m.id in paged_context
                 or m.role == "tool"
                 and any(x.id == m.id and x.content != m.content for x in messages)
             )
@@ -334,6 +445,18 @@ class ContextEngine:
                 "elided_tool_results": elided,
                 "paged_exchange_ids": paged,
                 "archive_ref": ref,
+                "cache_boundary": "active_rebalance",
+                "paged_context_ids": sorted(
+                    set(paged_context) | set(window.metadata.get("paged_context_ids", []))
+                ),
+                "elided_tool_ids": sorted(
+                    set(window.metadata.get("elided_tool_ids", []))
+                    | {
+                        m.id
+                        for m in messages
+                        if m.role == "tool" and any(x.id == m.id and x.content != m.content for x in original)
+                    }
+                ),
             },
         )
         self.last_metadata = result.metadata
