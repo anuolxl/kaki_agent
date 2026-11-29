@@ -28,3 +28,7 @@ Workspace.state/lark contains drafts, authoring workspaces, frozen inputs and wr
 Write receipt v1 contains state=pending/completed/failed/unknown,turn_id,session_id,fingerprint,action,created, and result when known. Create has one receipt per Turn; successful exact repetition returns the original URL and reused_receipt=true without RPC, changed arguments cannot create a second document in that Turn. An undetermined response/cancellation retains unknown and blocks blind replay; it does not claim distributed exactly-once. Updates use a per-fingerprint receipt and actual remote revision. Existing raw messages/tool_runs/events and ToolResult.executed/uncertain record the effect. No new SQLite fields or public authorization scopes are added.
 
 MCP stdout/stderr and private receipts must not contain model keys. The CLI retains its own auth storage; do not read/downgrade its keychain or place access tokens in config, argv, screenshots or prompts. Connection/listing proves transport; actual document access is proven by an authorized read/write and readback.
+
+## Literal replacement content (v0.6.1)
+
+replace_text treats new_text as literal text: the host XML-escapes and wraps it in span before passing CLI --content. Thus @file, stdin sentinel -, XML resource markup and ampersands remain text, not host file inputs or resource uploads. The raw user arguments and the actual wrapped argv remain bound by the same operation fingerprint and review. No config or persisted schema fields change; append/create still use validated artifact files.

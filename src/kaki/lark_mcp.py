@@ -13,6 +13,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlparse
+from xml.sax.saxutils import escape
 
 from mcp import types
 
@@ -271,7 +272,10 @@ class LarkMcp:
                 old, new = args.get("old_text", ""), args.get("new_text", "")
                 if not old or max(len(old), len(new)) > 8000 or redact_text(old + new) != old + new:
                     raise KakiError("replace_text需要明确旧文本，禁止凭据或超长替换")
-                argv += ["--command", "str_replace", "--pattern", old, "--content", new]
+                # CLI --content interprets @file/- and XML resources. Wrap escaped literal text
+                # so a model replacement can never become a local file read or resource upload.
+                replacement = "<span>" + escape(new) + "</span>"
+                argv += ["--command", "str_replace", "--pattern", old, "--content", replacement]
             else:
                 raise KakiError("只允许append或replace_text")
             review = {"doc": doc, "revision_id": args["revision_id"], "mode": args["mode"], **state}
