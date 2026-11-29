@@ -13,6 +13,7 @@ from mcp.client.stdio import stdio_client
 
 from kaki import __version__
 from kaki.config import Config, safe_error
+from kaki.permissions import is_blocked_browser_tool
 from kaki.types import KakiError, ToolResult
 from kaki.workspace import Workspace
 
@@ -159,6 +160,8 @@ class BrowserMcp:
 
     async def call(self, name: str, arguments: dict) -> ToolResult:
         # 请求通过队列送给 owner；取消调用方时联动取消该次 MCP 操作。
+        if is_blocked_browser_tool(name):
+            raise KakiError("浏览器任意代码执行、安装和本地文件上传未开放")
         await self.start()
         if self.task.done():
             raise KakiError("浏览器MCP已退出；请重新启动Kaki后重试")

@@ -21,6 +21,15 @@ GLOBAL_NO_WRITE = re.compile(
 BLOCKED_BROWSER_TOOLS = {"run_code", "evaluate", "install", "file_upload"}
 
 
+def is_blocked_browser_tool(name: str) -> bool:
+    # INVARIANT: renamed unsafe variants share the same catalog and execution denial.
+    # MCP now exposes run_code_unsafe; approval must not unlock a renamed code executor.
+    if not name.startswith("kaki_browser_"):
+        return False
+    suffix = name.removeprefix("kaki_browser_")
+    return any(suffix == base or suffix.startswith(base + "_") for base in BLOCKED_BROWSER_TOOLS)
+
+
 def edit_request(text):
     # 保守识别真实用户是否提出修改；派生意图标签和工具返回文本不进入这个授权来源。
     clauses = re.split(r"[，,。\n;]", text)
@@ -219,7 +228,7 @@ class PermissionService:
             capability = "interaction.ask_user"
         elif name.startswith("kaki_browser_"):
             suffix = name.removeprefix("kaki_browser_")
-            if suffix in BLOCKED_BROWSER_TOOLS:
+            if is_blocked_browser_tool(name):
                 raise KakiError("浏览器任意代码执行、安装和本地文件上传未开放")
             if suffix == "navigate":
                 parsed = urlparse(args.get("url", ""))

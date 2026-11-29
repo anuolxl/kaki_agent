@@ -400,9 +400,9 @@ class ToolRegistry:
 
     def excluded(self):
         # 固定高风险浏览器能力及 read_only 文件写工具不展示；执行时仍有权限校验兜底。
-        from kaki.permissions import BLOCKED_BROWSER_TOOLS
+        from kaki.permissions import is_blocked_browser_tool
 
-        excluded = {"kaki_browser_" + suffix for suffix in BLOCKED_BROWSER_TOOLS}
+        excluded = {name for name in self.tools if is_blocked_browser_tool(name)}
         if self.config.permissions.mode == "read_only":
             excluded |= {"kaki_write_file", "kaki_edit_file", "kaki_remember"}
         return excluded

@@ -442,3 +442,105 @@ async def test_uv_test_runner_is_actually_executed(workspace, config, monkeypatc
             structured_command("uv run git status")
     finally:
         await rt.close()
+
+
+@pytest.mark.parametrize("stable", [False, True])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "run_code",
+        "run_code_unsafe",
+        "run_code_unsafe_v2",
+        "evaluate",
+        "evaluate_unsafe",
+        "install",
+        "install_unsafe",
+        "file_upload",
+        "file_upload_unsafe",
+    ],
+)
+async def test_browser_unsafe_variants_hidden_and_denied_before_dispatch(
+    workspace, config, monkeypatch, stable, suffix
+):
+    from kaki.tools import Tool
+
+    config.prompt_cache.enabled = stable
+    rt = Runtime(workspace, config, provider=ScriptedProvider())
+    name = "kaki_browser_" + suffix
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("unsafe browser tool must be denied before approval or MCP dispatch")
+
+    try:
+        await rt.initialize()
+        rt.tools.add(Tool(name, "unsafe browser operation", {}, [], "EXTERNAL", must_not_run, deferred=True))
+        rt.tools.activate([name])
+        assert name not in rt.tools.available_names()
+        assert name not in {row["name"] for row in rt.tools.definitions()}
+        discovered = json.loads((await rt.tools.tool_search({"query": name}, {})).text)
+        assert name not in {row["name"] for row in discovered["matches"]}
+        catalog = json.loads((await rt.tools.capabilities({}, {})).text)
+        assert name not in {row["name"] for row in catalog["tools"]}
+        monkeypatch.setattr(rt.permissions, "authorize", must_not_run)
+        denied = await rt.tools.execute(ToolCall("unsafe", name, {}), {})
+        assert denied.denied and denied.failed and not denied.executed
+        monkeypatch.setattr(rt.browser, "start", must_not_run)
+        with pytest.raises(KakiError, match="未开放"):
+            await rt.browser.call(name, {})
+    finally:
+        await rt.close()
+
+
+@pytest.mark.parametrize("name,arguments", [("snapshot", {}), ("navigate", {"url": "https://example.com"})])
+async def test_browser_observation_tools_remain_available(workspace, config, name, arguments):
+    from kaki.tools import Tool
+    from kaki.types import ToolResult
+
+    rt = Runtime(workspace, config, provider=ScriptedProvider())
+    reached = []
+
+    async def observe(args, ctx):
+        reached.append(args)
+        return ToolResult("browser observation")
+
+    try:
+        await rt.initialize()
+        full_name = "kaki_browser_" + name
+        properties = {key: {"type": "string"} for key in arguments}
+        rt.tools.add(Tool(full_name, "observe", properties, list(arguments), "EXTERNAL", observe))
+        assert full_name in rt.tools.available_names()
+        assert full_name in {row["name"] for row in rt.tools.definitions()}
+        result = await rt.tools.execute(
+            ToolCall("observe", full_name, arguments), {"human_text": "只读查看页面"}
+        )
+        assert result.executed and not result.failed and reached == [arguments]
+    finally:
+        await rt.close()
+
+
+async def test_browser_unsafe_call_is_durably_denied_without_stopping_other_work(workspace, config):
+    from kaki.tools import Tool
+
+    name = "kaki_browser_run_code_unsafe"
+    provider = ScriptedProvider(
+        ModelResponse(tool_calls=[ToolCall("bad", name, {})]),
+        ModelResponse(text="代码执行工具未开放，已停止此操作。"),
+    )
+    rt = Runtime(workspace, config, provider=provider)
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("no unsafe side effect")
+
+    try:
+        await rt.initialize()
+        rt.tools.add(Tool(name, "unsafe", {}, [], "EXTERNAL", must_not_run))
+        result = await rt.run("只回答，不修改文件")
+        assert result.status == "completed" and result.stop_reason == "final_answer"
+        assert result.tools == 1 and result.tool_failures == 1
+        run = (await rt.store.run("tool_runs", result.turn_id))[0]
+        observation = json.loads(run["result_json"])
+        assert run["state"] == "denied" and run["started"] is None
+        assert observation["denied"] and not observation["executed"]
+        assert not any(name == tool["name"] for call in provider.calls for tool in call[1])
+    finally:
+        await rt.close()
