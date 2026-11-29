@@ -107,3 +107,9 @@ The main-loop exact-call guard and its persisted stop reason are defined in core
 Lark document capabilities are separate from shell command profiles. See [lark.md](lark.md) for the fixed MCP routes, authoring workflow, once approvals, revision/content binding and private write receipts. Existing browser names and all Git/profile boundaries are unchanged; the generic gateway run_command is never registered with the model.
 
 The development installer also copies the packaged kaki-lark-document Skill. It does not silently enable the MCP server or log in; setup --lark remains the explicit configuration step.
+
+## Locked SDK source profile
+
+The optional scripts/setup_locked_sdk_source.py reads Media go.mod and resolves its SDK pseudo-version from an existing local SDK repository. It creates a separate owned mirror under config-parent/dependency-sources and installs devbox-sdk-prepare-<sha12>, copied from the trusted devbox-prepare executable/pins/target with fixed SDK repo/branch/SHA/cwd. Only --task remains variable. It never modifies the original SDK worktree/index/branches, credentials or formal dependencies, and does not start a build. Other profiles and private config values are preserved; existing changed mirrors/profile collisions fail instead of resetting.
+
+Mirror marker v1 requires schema=1,commit,locked_version,source_repository; installer constructs/validates it and the fixed command profile consumes the mirror. Missing/foreign markers are not adopted. No SQLite/config-class fields change. prepare already validates refs/heads and SHA using a local Git bundle; a remote push is not a build precondition. Remote MR/CI still need a real push and their own authentication/evidence.
