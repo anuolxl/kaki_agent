@@ -100,3 +100,10 @@ No config keys, SQLite fields, task JSON or public tool arguments change. Tests 
 ## Repetition and read-only polling (v0.5.2)
 
 The main-loop exact-call guard and its persisted stop reason are defined in core.md. CommandOptions.allowRepeatedCalls defaults false; only external.read may opt in. command_catalog exposes allow_repeated_calls as readiness metadata. The flag does not grant permission, remove timeouts, skip SHA pins or increase maxToolIterations. Setup sets it only for devbox-status and casegen-query; other read-only polls require explicit trusted configuration. Submit/build/write profiles cannot use this exemption.
+
+
+## Optional Lark MCP (v0.6)
+
+Lark document capabilities are separate from shell command profiles. See [lark.md](lark.md) for the fixed MCP routes, authoring workflow, once approvals, revision/content binding and private write receipts. Existing browser names and all Git/profile boundaries are unchanged; the generic gateway run_command is never registered with the model.
+
+The development installer also copies the packaged kaki-lark-document Skill. It does not silently enable the MCP server or log in; setup --lark remains the explicit configuration step.

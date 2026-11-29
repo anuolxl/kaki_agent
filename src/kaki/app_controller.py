@@ -407,6 +407,7 @@ class AppController:
             if e.runtime.session_id != e.session:
                 await e.runtime.switch_session(e.session)
             await e.runtime.ensure_browser()
+            await e.runtime.ensure_lark()
             result = await e.runtime.run(text, request_id)
             e.result = e.result or asdict(result)
             e.phase = result.status

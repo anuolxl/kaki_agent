@@ -79,3 +79,4 @@ def test_development_setup_preserves_custom_protection_and_installs_devbox_profi
     ]:
         assert config["tools"]["commands"][name]["argv"][0] == str(interpreter)
     assert (home / "skills/kaki-devbox-build/scripts/remote_worker.py").is_file()
+    assert (home / "skills/kaki-lark-document/SKILL.md").is_file()

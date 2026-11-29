@@ -79,7 +79,9 @@ def integer(description="", minimum=0, maximum=10000):
 
 class ToolRegistry:
     # 统一能力入口：注册/发现、参数校验、权限、快照前置、执行和输出限额都在这里汇合。
-    def __init__(self, workspace: Workspace, config: Config, context, browser, ask, permissions=None):
+    def __init__(
+        self, workspace: Workspace, config: Config, context, browser, ask, permissions=None, *, lark=None
+    ):
         # 绑定当前工作区与内核服务；没有 PermissionService 时采用拒绝执行的边界。
         self.workspace, self.config, self.context, self.browser, self.ask = (
             workspace,
@@ -91,6 +93,7 @@ class ToolRegistry:
         self.tools = {}
         # 缺少权限服务时采用拒绝执行，而非默认全能力。
         self.permissions = permissions
+        self.lark = lark
         self.development = DevelopmentTools(permissions.runtime) if permissions else None
         # 本轮激活的延迟 Schema 名字；每 Turn 清空，工具注册本身仍保留。
         self.selected_tools = set()
@@ -378,6 +381,33 @@ class ToolRegistry:
                 )
             )
 
+    async def connect_lark(self):
+        if self.lark is None:
+            return
+        for definition in await self.lark.start():
+            name = definition["name"]
+
+            async def execute(args, ctx, n=name):
+                return await self.lark.execute(n, args, ctx)
+
+            async def preflight(args, ctx, n=name):
+                return await self.lark.prepare(n, args, ctx)
+
+            self.add(
+                Tool(
+                    name,
+                    definition["description"],
+                    definition["properties"],
+                    definition["required"],
+                    definition["effect"],
+                    execute,
+                    name.endswith("read_document"),
+                    category="lark",
+                    deferred=True,
+                    preflight=preflight,
+                )
+            )
+
     def definitions(self):
         # 仅把常驻/本轮激活的 Schema 放入模型窗口，避免一次注入整个 MCP 工具库。
         excluded = self.excluded()
@@ -502,6 +532,8 @@ class ToolRegistry:
                 timeout = (
                     self.config.tools.commands[args["name"]].timeout + 10
                     if call.name == "kaki_command"
+                    else self.lark.option.tool_timeout + 130
+                    if tool.category == "lark"
                     else 240
                     if call.name == "kaki_mr"
                     else 190
@@ -521,9 +553,9 @@ class ToolRegistry:
             raise
         except InteractionRequired:
             raise
-        except ExecutionTimeout as exc:
+        except (ExecutionTimeout, TimeoutError) as exc:
             return ToolResult(
-                safe_error(exc),
+                safe_error(exc) or "工具执行超时，请核对已发生的操作",
                 failed=True,
                 executed=entered,
                 uncertain=entered

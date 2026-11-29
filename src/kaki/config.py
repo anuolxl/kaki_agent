@@ -178,10 +178,10 @@ class ToolsOptions(Options):
     discovery: DiscoveryOptions = Field(default_factory=DiscoveryOptions)
 
     @model_validator(mode="after")
-    def browser_only(self):
-        # 当前只接受 browser MCP，拼错或添加未实现 backend 会立即报错。
-        if set(self.mcp_servers) - {"browser"}:
-            raise ValueError("v0.1只支持mcpServers.browser")
+    def supported_mcp_servers(self):
+        # 仅接入已实现的受控适配器，不把任意MCP通用命令交给模型。
+        if set(self.mcp_servers) - {"browser", "lark"}:
+            raise ValueError("仅支持mcpServers.browser/lark")
         return self
 
 

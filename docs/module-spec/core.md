@@ -8,7 +8,7 @@
 
 Config 接受 camelCase/snake_case；优先级 CLI > 非空 KAKI_ 双下划线层级环境变量 > JSON > 默认值。未知字段拒绝，extraHeaders/env 的键保留大小写。apiKey 为 SecretStr，只在本机配置中显式写出，保存模式0600。apiBase/Key/model 来自 ~/.kaki/config.json 或显式覆盖，不依赖在 Shell profile 中保存 Key。
 
-默认模型 openai/gpt-5.6-sol，maxTokens=8192，contextWindowTokens=65536，maxToolIterations=40；maxTokens 小于窗口且留输入。窗口值是手动 cap，不是服务商元信息。memory.backend=local/null；MCP 仅 browser；checkpoint.policy=interactive/always/never，interactive 包括 App 和 TUI 自动快照，always 含 headless，never 禁用。
+默认模型 openai/gpt-5.6-sol，maxTokens=8192，contextWindowTokens=65536，maxToolIterations=40；maxTokens 小于窗口且留输入。窗口值是手动 cap，不是服务商元信息。memory.backend=local/null；MCP 支持 browser 与可选 lark 文档桥；checkpoint.policy=interactive/always/never，interactive 包括 App 和 TUI 自动快照，always 含 headless，never 禁用。
 
 ## 类型字段：语义、默认与构造点
 
@@ -144,3 +144,8 @@ After the batch is paired, the loop emits the existing turn.finalizing event wit
 tools.commands.<name>.allowRepeatedCalls / allow_repeated_calls defaults to false. Only a trusted external.read profile may enable it; validation rejects exemptions for write/test/arbitrary-process capabilities. An exempt proposal breaks the streak but still passes ordinary integrity, argument, permission and timeout checks. It cannot override a triggered stop and remains subject to maxToolIterations. Setup marks devbox-status and casegen-query, the existing polling entries, explicitly; administrators may review and mark other read-only status profiles. Missing fields preserve old-config compatibility. Downgrading to an older strict parser requires restoring the pre-upgrade config backup if new keys were saved.
 
 Tests cover across-iteration and within-batch stops, canonical argument ordering, different arguments/reset, disabled and configured limits, failures/unknown tools, preserved snapshots/index/evidence, Turn reset, read-only polling exemptions, invalid write exemptions, and TUI/App interruption plus subsequent input. Config aliases and nonempty environment precedence remain unchanged.
+
+
+## v0.6 Lark MCP
+
+The optional Lark document adapter, shared stdio owner, tool arguments, draft/receipt JSON defaults and compatibility are defined in [lark.md](lark.md). Runtime now owns lark/lark_warning/_lark_attempted; initialization connects both supported backends when eager, App connects before accepting a main task, and close releases both. ToolRegistry accepts optional lark=None and registers four narrow document tools after gateway discovery. Existing callers and old configs default to disabled. Tool timeouts, including outer asyncio deadlines, preserve uncertain=true for entered mutations; local reads remain non-mutating.

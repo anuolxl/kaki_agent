@@ -92,6 +92,9 @@ def setup(
         None, "--import-config", help="从已有兼容配置安全复制OpenAI字段"
     ),
     browser: bool = typer.Option(True, "--browser/--no-browser"),
+    lark: bool | None = typer.Option(
+        None, "--lark/--no-lark", help="接入现有bytedcli飞书MCP；省略保留原设置"
+    ),
 ):
     # 把兼容配置转换为 Kaki 本机配置；密钥只写私密文件，不能借配置诊断回显。
     target = config_path(ctx.obj["config"])
@@ -115,21 +118,31 @@ def setup(
     data["agents"]["defaults"]["provider"] = "openai"
     data["memory"]["backend"] = "local"
     if browser:
-        data["tools"]["mcp_servers"] = {
-            "browser": {
-                "type": "stdio",
-                "command": "npx",
-                "args": ["-y", "@playwright/mcp@0.0.85", "--browser", "chrome"],
-                "tool_timeout": 45,
-            }
+        data["tools"]["mcp_servers"]["browser"] = {
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@0.0.85", "--browser", "chrome"],
+            "tool_timeout": 45,
         }
     else:
-        data["tools"]["mcp_servers"] = {}
+        data["tools"]["mcp_servers"].pop("browser", None)
+    if lark is True:
+        command = shutil.which("bytedcli")
+        if not command or not shutil.which("lark-cli"):
+            raise KakiError("先安装bytedcli/lark-cli并按其官方流程完成用户登录；Kaki不复制飞书凭据")
+        data["tools"]["mcp_servers"]["lark"] = {
+            "type": "stdio",
+            "command": command,
+            "args": ["--no-auto-upgrade", "mcp", "--allow-domains", "lark", "--load-mode", "lazy"],
+            "tool_timeout": 180,
+        }
+    elif lark is False:
+        data["tools"]["mcp_servers"].pop("lark", None)
     options = Config.model_validate(data)
     path = save_config(options, target)
     console.print(f"[green]已保存[/green] {path}（权限0600；API Key不显示）")
     console.print(
-        f"model={options.agents.defaults.model} · base={options.providers.openai.api_base} · browser={browser}"
+        f"model={options.agents.defaults.model} · base={options.providers.openai.api_base} · browser={browser} · lark={'lark' in options.tools.mcp_servers}"
     )
 
 
@@ -138,7 +151,7 @@ def environment_report(options: Config, workspace: Workspace, chosen_config: Pat
     packages = {
         p: importlib.metadata.version(p) for p in ["kaki-agent", "openai", "textual", "mcp", "tiktoken"]
     }
-    binaries = {p: shutil.which(p) for p in ["git", "rg", "node", "npx"]}
+    binaries = {p: shutil.which(p) for p in ["git", "rg", "node", "npx", "bytedcli", "lark-cli"]}
     return {
         "version": __version__,
         "workspace": str(workspace.root),
@@ -151,7 +164,9 @@ def environment_report(options: Config, workspace: Workspace, chosen_config: Pat
         "binaries": binaries,
         "packages": packages,
         "protocol": "responses",
-        "browser_configured": bool(options.tools.mcp_servers),
+        "browser_configured": "browser" in options.tools.mcp_servers,
+        "lark_configured": "lark" in options.tools.mcp_servers,
+        "mcp_servers": sorted(options.tools.mcp_servers),
     }
 
 
@@ -236,7 +251,11 @@ def doctor(
                 await client.close()
 
     asyncio.run(verify())
-    required = ["git", "rg"] + (["node", "npx"] if options.tools.mcp_servers else [])
+    required = (
+        ["git", "rg"]
+        + (["node", "npx"] if "browser" in options.tools.mcp_servers else [])
+        + (["bytedcli", "lark-cli"] if "lark" in options.tools.mcp_servers else [])
+    )
     result["ok"] = all(result["binaries"][x] for x in required) and result["api_key_configured"]
     if report:
         report.parent.mkdir(parents=True, exist_ok=True)
