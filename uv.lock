@@ -404,7 +404,7 @@ wheels = [
 
 [[package]]
 name = "kaki-agent"
-version = "0.6.3"
+version = "0.6.4"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

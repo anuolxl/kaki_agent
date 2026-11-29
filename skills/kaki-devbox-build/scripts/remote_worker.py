@@ -508,8 +508,10 @@ def sdk_runtime_runner(jobdir, artifact_root, libdirs):
     return runner
 
 
-def media_cgo_toolchain(env, directory=None):
+def media_cgo_toolchain(env, directory=None, compatibility=None):
     # 与已构建SDK使用相同的Clang16/GCC13/Bullseye sysroot，不能混用宿主旧GCC ABI。
+    if compatibility not in (None, "legacy-callbacks"):
+        raise ValueError("unknown CGO compatibility policy")
     directory = directory or pathlib.Path("/opt/tiger/cpp_tools/x86_64_x86_64_clang_1606")
     cc, cxx, config = directory / "bin" / "clang", directory / "bin" / "clang++", directory / "env.sh"
     if not cc.is_file() or not cxx.is_file() or not config.is_file():
@@ -517,13 +519,20 @@ def media_cgo_toolchain(env, directory=None):
     env["CC"], env["CXX"] = str(cc), str(cxx)
     # 厂商clang包装器已经指定匹配的gcc-toolchain/sysroot；LLD和C++运行库仅用于链接。
     env["CGO_LDFLAGS"] = env.get("CGO_LDFLAGS", "") + " -fuse-ld=lld -lstdc++ -lm"
-    return {
+    result = {
         "root": str(directory),
         "cc": str(cc),
         "cxx": str(cxx),
         "env_sha256": sha_file(config),
         "version": command([str(cc), "--version"], timeout=15),
     }
+    if compatibility == "legacy-callbacks":
+        # 旧SDK的C99回调沿用GCC隐式声明行为；仅显式兼容任务降为警告，
+        # 不改SDK源码、不关闭其它C错误，也不把C专用开关传给C++编译。
+        flag = "-Wno-error=implicit-function-declaration"
+        env["CGO_CFLAGS"] = env.get("CGO_CFLAGS", "") + " " + flag
+        result["compatibility"] = {"mode": compatibility, "cflags": [flag]}
+    return result
 
 
 def build_plan(spec, root, jobdir):
@@ -535,6 +544,10 @@ def build_plan(spec, root, jobdir):
         or not mode.startswith(repo + "-")
     ):
         raise ValueError("repo/mode mismatch")
+    if spec.get("cgo_compat") not in (None, "legacy-callbacks") or (
+        spec.get("cgo_compat") and mode != "media-build"
+    ):
+        raise ValueError("CGO compatibility requires a Media native build")
     record = read_json(root / ("source-" + repo + ".json"))
     checkout = pathlib.Path(record["path"])
     if checkout.is_symlink() or str(checkout.resolve()) != str((root / REPOS[repo]).resolve()):
@@ -662,7 +675,7 @@ def build_plan(spec, root, jobdir):
             "runtime_libraries": libdirs,
         }
         if mode == "media-build":
-            linked["cgo_toolchain"] = media_cgo_toolchain(env)
+            linked["cgo_toolchain"] = media_cgo_toolchain(env, compatibility=spec.get("cgo_compat"))
     return checkout, argv, env, version, linked
 
 
@@ -827,6 +840,10 @@ def worker(jobfile):
 
 def start(request, runner):
     # 同一job只启动一次；重复相同请求回已有记录，不同请求不能抢用job ID。
+    if request.get("cgo_compat") not in (None, "legacy-callbacks") or (
+        request.get("cgo_compat") and (request.get("repo") != "media" or request.get("mode") != "media-build")
+    ):
+        raise ValueError("CGO compatibility requires a Media native build")
     root = owned_root(request["task"])
     slug(request["job"])
     if request["repo"] not in REPOS:
@@ -834,7 +851,7 @@ def start(request, runner):
     directory = root / ".kaki-jobs" / request["job"]
     if directory.exists():
         previous = read_json(directory / "status.json")
-        if any(previous.get(key) != request.get(key) for key in ["repo", "mode", "sdk_commit"]):
+        if any(previous.get(key) != request.get(key) for key in ["repo", "mode", "sdk_commit", "cgo_compat"]):
             raise RuntimeError("job ID already belongs to a different request; query it without restarting")
         return status(request)
     directory.mkdir(parents=True)
@@ -848,6 +865,7 @@ def start(request, runner):
         "repo": request["repo"],
         "mode": request["mode"],
         "sdk_commit": request.get("sdk_commit"),
+        "cgo_compat": request.get("cgo_compat"),
         "timeout": timeout,
         "status": "queued",
         "created": now(),

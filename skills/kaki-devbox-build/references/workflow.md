@@ -27,6 +27,8 @@
 
 SDK构建输出另存该job的sdk-output目录并记录库SHA，避免随后build.sh test删除checkout/output后丢失联动物料。Media链接时同时核对源码与SDK产物来源SHA。
 
+旧锁定SDK的cgo回调若在Clang C99下因implicit-function-declaration失败，先保留准确源码/编译器/失败job证据。普通构建仍保持严格策略；需要兼容时由管理员另配固定SDK SHA、repo=media、mode=media-build及`--cgo-compat legacy-callbacks`的可信profile，动态参数仅task/job/timeout，并单次批准。它只把该类C诊断降为警告，记录cgo_toolchain.compatibility，不修改SDK源码或关闭其它编译错误；不代表已验证真实RTC回调功能。查询旧job终态后用新job，不改写原失败记录。
+
 4. 持续查询`devbox-status`：`["--task","<task>","--job","<job>","--wait","20","--lines","40"]`。每次等待最多30秒。只有result.status=succeeded且exit_code=0才证明该实际命令成功；start返回0或查询返回0不代表编译通过。failed保留日志并分析；worker消失但无终态为unknown，先查同一job/日志，不盲目重新start。
 
 5. SDK构建完成后，在Media项目准备同一task的Media源码，然后：

@@ -119,6 +119,8 @@ verification.status按cwd+规范argv分别取各测试套件最近结果，再�
 
 Devbox新增media-deps模式与NativeDependencyManifest，按锁定Go模块准备ONNX/WB运行库；media-build核对库hash并保存runtime_dependencies/runtime_sdk，media-test按仓库契约使用CGO=0。详细字段与向后兼容见devbox.md；SQLite schema不变。
 
+Devbox工作流Request/JobRecord新增可选cgo_compat，缺省/null保持严格原生构建；仅media-build允许literal legacy-callbacks，由可信独立profile显式启用，纳入job身份复用检查。LinkedSDK.cgo_toolchain的可选compatibility={mode,cflags[]}记录实际进程级C诊断兼容策略，不改变SDK源码、正式依赖或SQLite。构造、默认、旧JSON兼容、消费者及测试见devbox.md的Explicit legacy C callback compatibility。
+
 kaki_mr的find/create复用结果增加updated_remotely=false，表示此调用没有修改已有MR标题或正文；旧记录无该字段仍可读。构造点为DevelopmentTools.mr的existing分支，消费者是模型与UI结果，不新增数据库列。实际编辑必须另走已配置的编辑profile并回读验证。
 
 

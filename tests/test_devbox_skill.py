@@ -375,7 +375,8 @@ def test_native_archive_keeps_relative_library_link_and_rejects_escape(tmp_path)
         remote.extract_native_archive(bad, output)
 
 
-def test_media_uses_sdk_toolchain_without_global_runtime_environment(tmp_path):
+@pytest.fixture
+def sdk_toolchain(tmp_path):
     remote = load("remote_worker")
     directory = tmp_path / "toolchain"
     (directory / "bin").mkdir(parents=True)
@@ -384,13 +385,83 @@ def test_media_uses_sdk_toolchain_without_global_runtime_environment(tmp_path):
         executable.write_text('#!/bin/sh\necho "clang version 16.0.6"\n')
         executable.chmod(0o700)
     (directory / "env.sh").write_text("# matching sysroot contract")
-    env = {"CGO_LDFLAGS": "-Lverified-sdk", "LD_LIBRARY_PATH": "/host-libraries"}
-    result = remote.media_cgo_toolchain(env, directory)
+    return remote, directory
+
+
+@pytest.mark.parametrize("policy", [None, "legacy-callbacks"])
+def test_media_uses_sdk_toolchain_without_global_runtime_environment(sdk_toolchain, policy):
+    remote, directory = sdk_toolchain
+    env = {
+        "CGO_LDFLAGS": "-Lverified-sdk",
+        "LD_LIBRARY_PATH": "/host-libraries",
+        "CGO_CFLAGS": "-O0",
+        "CGO_CXXFLAGS": "-std=c++11",
+    }
+    result = remote.media_cgo_toolchain(env, directory, policy)
     assert env["CC"] == str(directory / "bin/clang")
     assert env["CXX"] == str(directory / "bin/clang++")
     assert env["LD_LIBRARY_PATH"] == "/host-libraries"
     assert "clang version 16.0.6" in result["version"]
     assert "-fuse-ld=lld" in env["CGO_LDFLAGS"]
+    assert env["CGO_CXXFLAGS"] == "-std=c++11"
+    if policy is None:
+        assert env["CGO_CFLAGS"] == "-O0"
+        assert "compatibility" not in result
+    else:
+        assert result["compatibility"] == {
+            "mode": policy,
+            "cflags": ["-Wno-error=implicit-function-declaration"],
+        }
+
+
+def test_legacy_cgo_policy_compiles_callback_and_keeps_other_errors(sdk_toolchain, tmp_path):
+    import shlex
+
+    clang = shutil.which("clang")
+    if not clang:
+        pytest.skip("Clang is needed to verify the legacy diagnostic behavior")
+    remote, directory = sdk_toolchain
+    source, output = tmp_path / "callback.c", tmp_path / "callback.o"
+    source.write_text("void callback(void) { GoExportedCallback(1); }\n")
+    argv = [clang, "-std=c99", "-Werror=implicit-function-declaration"]
+    suffix = ["-c", str(source), "-o", str(output)]
+    assert subprocess.run(argv + suffix, capture_output=True).returncode != 0
+    env = {}
+    remote.media_cgo_toolchain(env, directory, "legacy-callbacks")
+    flags = shlex.split(env["CGO_CFLAGS"])
+    assert subprocess.run(argv + flags + suffix, capture_output=True).returncode == 0
+    assert output.is_file()
+    source.write_text("this is not valid C;\n")
+    assert subprocess.run(argv + flags + suffix, capture_output=True).returncode != 0
+
+
+def test_cgo_compatibility_is_part_of_job_identity(prepared, monkeypatch):
+    remote, _, request = prepared
+    root = remote.owned_root(request["task"])
+    record = {
+        "task": request["task"],
+        "job": "legacy-native",
+        "repo": "media",
+        "mode": "media-build",
+        "sdk_commit": request["commit"],
+        "cgo_compat": "legacy-callbacks",
+        "status": "succeeded",
+        "exit_code": 0,
+    }
+    remote.write_json(root / ".kaki-jobs/legacy-native/status.json", record)
+    monkeypatch.setattr(remote.subprocess, "Popen", lambda *a, **k: pytest.fail("must not restart"))
+    assert remote.start(record, SCRIPTS / "remote_worker.py")["status"] == "succeeded"
+    with pytest.raises(RuntimeError, match="different request"):
+        remote.start({**record, "cgo_compat": None}, SCRIPTS / "remote_worker.py")
+
+
+@pytest.mark.parametrize("repo,mode", [("sdk", "sdk-build"), ("media", "media-test")])
+def test_cgo_compatibility_rejects_other_build_modes(prepared, repo, mode):
+    remote, _, request = prepared
+    invalid = {**request, "repo": repo, "mode": mode, "job": "invalid", "cgo_compat": "legacy-callbacks"}
+    with pytest.raises(ValueError, match="Media native"):
+        remote.start(invalid, SCRIPTS / "remote_worker.py")
+    assert not (remote.root_for(request["task"]) / ".kaki-jobs/invalid").exists()
 
 
 def test_file_go_proxy_exposes_lists_only_for_declared_version_metadata(tmp_path):
