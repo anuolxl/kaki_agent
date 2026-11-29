@@ -120,3 +120,14 @@ verification.status按cwd+规范argv分别取各测试套件最近结果，再�
 Devbox新增media-deps模式与NativeDependencyManifest，按锁定Go模块准备ONNX/WB运行库；media-build核对库hash并保存runtime_dependencies/runtime_sdk，media-test按仓库契约使用CGO=0。详细字段与向后兼容见devbox.md；SQLite schema不变。
 
 kaki_mr的find/create复用结果增加updated_remotely=false，表示此调用没有修改已有MR标题或正文；旧记录无该字段仍可读。构造点为DevelopmentTools.mr的existing分支，消费者是模型与UI结果，不新增数据库列。实际编辑必须另走已配置的编辑profile并回读验证。
+
+
+## Main-loop termination contract
+
+AgentLoop.run counts main iterations, not individual tools or total network attempts. agents.defaults.maxToolIterations defaults to 40, accepts 1–200 and is a static local cap. Each tool batch continues the loop; a complete nonempty response without tool calls returns completed/final_answer. This is conversation termination, not a business acceptance gate: test verification remains an independent field.
+
+The cap closes tool execution and makes one finalize call with tool_choice=none and output budget min(2048,maxTokens), then returns interrupted/iteration_limit. Stable-prefix mode retains the same tool schemas; omitting tools is only the legacy mode. The local fallback text survives finalize failure. Provider context overflow has two Turn-wide recovery attempts, excluded from the normal iteration counter. Empty-response recovery has separate finite budgets. Incomplete text returns interrupted/output_limit; incomplete tool requests are rejected by Provider before execution and become failed/output_limit. Cancellation returns cancelled/user_cancel; unavailable required human interaction returns interrupted/*_required. Other unrecovered exceptions become failed with their category.
+
+Consecutive same-name hard tool failures trigger a reminder after two, at most twice per Turn. This does not terminate the loop, compare arguments, detect cycles or measure task progress. Success or timeout/rate-limit text resets that counter; denied calls are skipped. Permission fingerprints deduplicate denied approvals, request_id deduplicates user request delivery, and checkpoint unchanged is snapshot metadata; none is a general loop-stagnation detector. There is no Turn-wide wall-clock/cost budget or enforced progress/acceptance state machine. Interactive waiting_user may await a human without a timeout.
+
+Runtime._turn is the terminal owner: after normal return/error/cancellation, it captures the applicable after snapshot, rebuilds tool and verification evidence from committed tool_runs, updates derived context, commits finish_turn, emits turn.finished and releases the workspace lease. Ordinary Stop cancels the Turn but keeps the application; close marks Runtime closed first and skips a new after snapshot. Incomplete effects become unknown and are not automatically replayed on recovery. Existing irreversible effects are not automatically rolled back.
