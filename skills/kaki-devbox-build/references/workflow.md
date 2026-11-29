@@ -6,7 +6,7 @@
 2. 在对应本机单Git项目调用`devbox-prepare`：
 
 ```json
-{"repo":"sdk","branch":"codex/rtc-minus999-native","commit":"<40位已推送SHA>","task":"rtc-validation-<日期>"}
+{"repo":"sdk","branch":"codex/rtc-minus999-native","commit":"<40位已提交SHA>","task":"rtc-validation-<日期>"}
 ```
 
 以上转为arguments数组：`["--repo","sdk","--branch","codex/rtc-minus999-native","--commit","<SHA>","--task","<task>"]`。
@@ -47,6 +47,8 @@ worker与日志位于`<task>/.kaki-jobs/<job>/`；本机回执在当前项目sta
 BPT安装后的rapidjson:1.1.0还声明middleware/sonic-cpp@1.1.0。固定镜像清单包含这第九项：prepare时读取已有远端父BUILD，首次尚未安装允许等待构建下载，SDK成功前必须核验该声明及SHA；不改BPT包。
 
 Media私有Go模块下载停滞时，devbox-go-cache --task <task>仅在Mac下载/读取go.mod/go.sum和replace声明的模块物料，含CI指定init-patcher@v0.0.5；比较远端缓存缺项后传mod/info/zip归档，校验SHA和路径并准备专属file GOPROXY。不会在Mac编译业务，不传凭据，不改全局Go配置。build只覆盖本次环境GONOPROXY=none，Go原有go.sum校验保留。缺失模块版本明确报错，不任意扩大目录或修改正式依赖。
+
+Media是独立clone时不要求SDK位于相邻目录。go-cache会按远端已准备的SDK完整SHA读取相邻SDK或默认锁定镜像 `~/.kaki/dependency-sources/cpp-sdk-<sha12>` 的Git对象；只接受匹配的SDK origin和准确提交，不读取工作树里的未提交modfile。镜像位于自定义配置目录时，由管理员在可信profile的env设置绝对路径 `KAKI_DEVBOX_SDK_SOURCE`，不开放给模型自由选择；空值保留默认查找。找不到准确源码时先准备锁定镜像/配置来源，不把缺目录当成缺少git，也不盲重试构建。
 
 devbox-cancel --task <task> --job <job>仅对经PID/父子关系/进程组核验的本任务发取消信号，未知或复用PID拒绝；新worker终态为cancelled，旧worker可能记录failed/-15。取消后查原job直到终态，再使用新的job ID，源码和产物保留。
 

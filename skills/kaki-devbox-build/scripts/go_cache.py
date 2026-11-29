@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tarfile
@@ -49,6 +50,47 @@ def apply_replacements(required, text):
     return {replacements.get((m, v), replacements.get((m, None), (m, v))) for m, v in required}
 
 
+async def sdk_module_metadata(cwd, commit):
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("prepared SDK commit must be a full SHA")
+    configured = os.environ.get("KAKI_DEVBOX_SDK_SOURCE", "").strip()
+    if configured:
+        candidates = [Path(configured).expanduser()]
+        if not candidates[0].is_absolute():
+            raise ValueError("KAKI_DEVBOX_SDK_SOURCE must be an absolute path")
+    else:
+        candidates = [
+            cwd.parent / "byteview-mp-cpp-sdk",
+            Path.home() / ".kaki/dependency-sources" / ("cpp-sdk-" + commit[:12]),
+        ]
+    # Isolated Media clones need not have a sibling SDK; read the pinned Git
+    # objects from a matching source, never its potentially edited working tree.
+    for source in candidates:
+        if not source.is_dir():
+            continue
+        origin = await run_process(["git", "remote", "get-url", "origin"], source, 15)
+        if origin["exit_code"] or not re.fullmatch(
+            r"(?:git@code\.byted\.org:|ssh://git@code\.byted\.org/|https://code\.byted\.org/)"
+            r"larkvc/byteview-mp-cpp-sdk(?:\.git)?",
+            origin["stdout"].strip(),
+        ):
+            continue
+        metadata = {}
+        for filename in ["go.mod", "go.sum"]:
+            view = await run_process(["git", "show", commit + ":" + filename], source, 15)
+            if view["exit_code"]:
+                break
+            metadata[filename] = view["stdout"]
+        if len(metadata) == 2:
+            return metadata
+    raise ValueError(
+        "Exact SDK module metadata is unavailable for "
+        + commit
+        + "; prepare its locked dependency mirror or configure trusted "
+        "KAKI_DEVBOX_SDK_SOURCE. No source or dependency version was changed."
+    )
+
+
 async def prepare(args, remote, target, options, ssh_env):
     cwd = Path.cwd()
     origin = await run_process(["git", "remote", "get-url", "origin"], cwd, 15)
@@ -58,18 +100,18 @@ async def prepare(args, remote, target, options, ssh_env):
     info = await remote({"action": "go-cache-info", "task": args.task})
     if head["stdout"].strip() != info["media_commit"]:
         raise ValueError("local and prepared Media source commits differ")
-    main_mod = (cwd / "go.mod").read_text()
-    required = declared_modules(main_mod)
-    metadata = metadata_modules((cwd / "go.sum").read_text())
-    sdk = cwd.parent / "byteview-mp-cpp-sdk"
+    media = {}
     for filename in ["go.mod", "go.sum"]:
-        view = await run_process(["git", "show", info["sdk_commit"] + ":" + filename], sdk, 15)
+        view = await run_process(["git", "show", info["media_commit"] + ":" + filename], cwd, 15)
         if view["exit_code"]:
-            raise ValueError("exact SDK module metadata is unavailable")
-        if filename == "go.mod":
-            required.update(declared_modules(view["stdout"]))
-        else:
-            metadata.update(metadata_modules(view["stdout"]))
+            raise ValueError("exact Media module metadata is unavailable")
+        media[filename] = view["stdout"]
+    main_mod = media["go.mod"]
+    required = declared_modules(main_mod)
+    metadata = metadata_modules(media["go.sum"])
+    sdk = await sdk_module_metadata(cwd, info["sdk_commit"])
+    required.update(declared_modules(sdk["go.mod"]))
+    metadata.update(metadata_modules(sdk["go.sum"]))
     required = {(m, v) for m, v in required if m != "code.byted.org/larkvc/byteview-mp-cpp-sdk"}
     required = apply_replacements(required, main_mod)
     # CI Makefile使用的固定测试工具也只在Devbox私有bin目录编译安装。

@@ -179,6 +179,108 @@ def test_go_cache_module_selection_and_replacement_are_declared_only():
         cache.escape_module("../credentials")
 
 
+@pytest.fixture
+def sdk_metadata_source(tmp_path):
+    source = tmp_path / "independent-sdk"
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    git(source, "config", "user.name", "Test")
+    git(source, "config", "user.email", "test@example.invalid")
+    git(source, "remote", "add", "origin", "git@code.byted.org:larkvc/byteview-mp-cpp-sdk.git")
+    (source / "go.mod").write_text("module example.com/sdk\nrequire example.com/dependency v1.2.3\n")
+    (source / "go.sum").write_text("example.com/dependency v1.2.3/go.mod h1:fixture\n")
+    git(source, "add", "go.mod", "go.sum")
+    git(source, "commit", "-qm", "locked metadata")
+    return source, git(source, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("empty_override", ["", "   "])
+async def test_go_cache_reads_locked_mirror_without_sibling_sdk(
+    tmp_path, monkeypatch, sdk_metadata_source, empty_override
+):
+    source, commit = sdk_metadata_source
+    home = tmp_path / "home"
+    mirror = home / ".kaki/dependency-sources" / ("cpp-sdk-" + commit[:12])
+    mirror.parent.mkdir(parents=True)
+    source.rename(mirror)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("KAKI_DEVBOX_SDK_SOURCE", empty_override)
+    media = tmp_path / "isolated-media"
+    media.mkdir()
+    (mirror / "go.mod").write_text("user working copy must not be read\n")
+    git(mirror, "add", "go.mod")
+    original = [(mirror / ".git" / name).read_bytes() for name in ["HEAD", "index"]]
+    metadata = await load("go_cache").sdk_module_metadata(media, commit)
+    assert "example.com/dependency v1.2.3" in metadata["go.mod"]
+    assert "h1:fixture" in metadata["go.sum"]
+    assert [(mirror / ".git" / name).read_bytes() for name in ["HEAD", "index"]] == original
+    assert (mirror / "go.mod").read_text() == "user working copy must not be read\n"
+
+
+async def test_go_cache_accepts_trusted_nonstandard_sdk_source(tmp_path, monkeypatch, sdk_metadata_source):
+    source, commit = sdk_metadata_source
+    monkeypatch.setenv("KAKI_DEVBOX_SDK_SOURCE", str(source))
+    metadata = await load("go_cache").sdk_module_metadata(tmp_path / "media", commit)
+    assert metadata["go.mod"].startswith("module example.com/sdk\n")
+
+
+@pytest.mark.parametrize("invalid", ["origin", "commit", "relative"])
+async def test_go_cache_rejects_unverified_sdk_metadata(tmp_path, monkeypatch, sdk_metadata_source, invalid):
+    source, commit = sdk_metadata_source
+    monkeypatch.setenv("KAKI_DEVBOX_SDK_SOURCE", str(source))
+    if invalid == "origin":
+        git(source, "remote", "set-url", "origin", "git@code.byted.org:other/repository.git")
+    elif invalid == "commit":
+        commit = "0" * 40
+    else:
+        monkeypatch.setenv("KAKI_DEVBOX_SDK_SOURCE", "relative-sdk")
+    with pytest.raises(ValueError, match="SDK|absolute"):
+        await load("go_cache").sdk_module_metadata(tmp_path / "media", commit)
+
+
+async def test_go_cache_missing_sdk_reports_source_recovery_not_missing_git(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    monkeypatch.delenv("KAKI_DEVBOX_SDK_SOURCE", raising=False)
+    with pytest.raises(ValueError, match="prepare its locked dependency mirror"):
+        await load("go_cache").sdk_module_metadata(tmp_path / "media", "a" * 40)
+
+
+async def test_go_cache_inventories_committed_media_metadata(tmp_path, monkeypatch, sdk_metadata_source):
+    from types import SimpleNamespace
+
+    sdk, sdk_commit = sdk_metadata_source
+    media = tmp_path / "media"
+    subprocess.run(["git", "init", "-q", str(media)], check=True)
+    git(media, "config", "user.name", "Test")
+    git(media, "config", "user.email", "test@example.invalid")
+    git(media, "remote", "add", "origin", "git@code.byted.org:larkvc/byteview-mp-media_platform.git")
+    (media / "go.mod").write_text("module example.com/media\nrequire example.com/main v1.0.0\n")
+    (media / "go.sum").write_text("example.com/main v1.0.0/go.mod h1:fixture\n")
+    git(media, "add", "go.mod", "go.sum")
+    git(media, "commit", "-qm", "prepared media")
+    commit = git(media, "rev-parse", "HEAD")
+    (media / "go.mod").write_text("require example.com/uncommitted v9.0.0\n")
+    monkeypatch.chdir(media)
+    monkeypatch.setenv("KAKI_DEVBOX_SDK_SOURCE", str(sdk))
+
+    class InventoryChecked(Exception):
+        pass
+
+    async def remote(request):
+        if request["action"] == "go-cache-info":
+            return {"media_commit": commit, "sdk_commit": sdk_commit}
+        assert request["action"] == "go-cache-inventory"
+        modules = {(r["path"], r["version"]) for r in request["modules"]}
+        assert ("example.com/main", "v1.0.0") in modules
+        assert ("example.com/dependency", "v1.2.3") in modules
+        assert not any(m == "example.com/uncommitted" for m, _ in modules)
+        raise InventoryChecked
+
+    with pytest.raises(InventoryChecked):
+        await load("go_cache").prepare(SimpleNamespace(task="fixture"), remote, "user@devbox", [], {})
+    assert (media / "go.mod").read_text() == "require example.com/uncommitted v9.0.0\n"
+    assert git(media, "rev-parse", "HEAD") == commit
+
+
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_go_cache_transfer_checks_commit_and_rejects_archive_escape(prepared, unsafe):
     import io
