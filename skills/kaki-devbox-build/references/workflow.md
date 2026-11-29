@@ -56,7 +56,7 @@ devbox-cancel --task <task> --job <job>仅对经PID/父子关系/进程组核验
 
 Media native构建还需要build.sh声明的ONNX与白板SDK。用devbox-build --repo media --mode media-deps --task <task> --job media-deps-<sha8> --sdk-commit <SDK完整SHA>先准备：仅从go.mod锁定的byteview-silero-vad提取其onnxruntime.tar.gz、执行锁定白板模块自带下载器，输出到本job私有目录并记录SHA；不运行会改netrc/共享库的整个build.sh。media-build必须核对NativeDependencyManifest，使用对应头文件/库；构建后通过配套loader --list验证实际解析到同一SDK库SHA。
 
-分层验证：media-build为CGO=1的Linux原生编译及ELF依赖解析；media-test遵循README/Makefile/CI的CGO=0 Stub单元测试，不混称原生Go测试。C++ SDK自身的68项callback/EventBus原生测试另外执行。此流程不启动服务或模拟真实RTC会议。
+分层验证：media-build为CGO=1的Linux原生编译及ELF依赖解析；media-test遵循README/Makefile/CI的CGO=0 Stub单元测试，不混称原生Go测试。C++ SDK自身的callback/EventBus原生测试另外执行，测试数量以所选SDK提交的实际输出为准。此流程不启动服务或模拟真实RTC会议。
 
 ## 本地提交与锁定SDK依赖
 
