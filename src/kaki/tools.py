@@ -381,12 +381,22 @@ class ToolRegistry:
     def definitions(self):
         # 仅把常驻/本轮激活的 Schema 放入模型窗口，避免一次注入整个 MCP 工具库。
         excluded = self.excluded()
-        return [
+        definitions = [
             t.definition()
             for t in self.tools.values()
             if t.name not in excluded
-            and (not self.config.tools.discovery.enabled or not t.deferred or t.name in self.selected_tools)
+            and (
+                self.config.prompt_cache.enabled
+                or not self.config.tools.discovery.enabled
+                or not t.deferred
+                or t.name in self.selected_tools
+            )
         ]
+        if self.config.prompt_cache.enabled:
+            from kaki.prompt_cache import stable_tools
+
+            return stable_tools(definitions)
+        return definitions
 
     def excluded(self):
         # 固定高风险浏览器能力及 read_only 文件写工具不展示；执行时仍有权限校验兜底。

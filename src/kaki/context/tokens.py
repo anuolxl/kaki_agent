@@ -29,7 +29,7 @@ def count_text(text: str) -> int:
 
 def estimate(messages: list[Message], tools: list[dict] | None = None) -> int:
     # 计入完整协议与工具定义；密文只在估算副本中用已报告输出 token 预留，实际传输不变。
-    system, items = wire_input(messages)
+    system, items = wire_input(messages, stable=True)
     # Ciphertext is transport, not tokenized natural-language reasoning. Use the
     # provider's entire output-token count as a conservative reasoning reserve.
     # Legacy/unknown-usage items keep the previous raw-wire fallback.

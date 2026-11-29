@@ -117,9 +117,7 @@ class Curator:
             for m in g:
                 selected[m.id] = m
         payload = {
-            "current_request": excerpt(user.content, 600),
             "budget": asdict(budget),
-            "working_state": working,
             "manifest": [
                 {
                     "id": m.id,
@@ -132,6 +130,8 @@ class Curator:
                 for m in sorted(selected.values(), key=lambda m: m.id)
             ],
             "all_message_ids": [m.id for m in history],
+            "working_state": working,
+            "current_request": excerpt(user.content, 600),
         }
         messages = [
             Message(
@@ -152,6 +152,7 @@ class Curator:
                         max_tokens=min(2048, budget.reserved_output),
                         turn_id=turn_id,
                         kind="curator",
+                        cache_scope=turn_id,
                     )
                     await self.trace(
                         session,

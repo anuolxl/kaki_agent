@@ -66,7 +66,8 @@ class UnderstandingService:
                 break
         messages = [
             Message("system", INSTRUCTION),
-            Message("user", json.dumps({"task": user.content, "history": evidence}, ensure_ascii=False)),
+            # 相对稳定的证据在前，变化更快的本轮问题在尾；不改变原文或来源语义。
+            Message("user", json.dumps({"history": evidence, "task": user.content}, ensure_ascii=False)),
         ]
         if estimate(messages, [definition]) > cfg.llm.input_tokens:
             result.fallback = "input_budget"
@@ -83,6 +84,7 @@ class UnderstandingService:
                     kind="understanding",
                     max_attempts=1,
                     tool_choice={"type": "function", "name": "kaki_understanding_build"},
+                    cache_scope=user.turn_id,
                 )
             if (
                 response.finish_reason != "completed"

@@ -6,6 +6,8 @@ v0.3 增加独立、可切换策略的意图识别与 Query 改写（默认 hybr
 
 v0.4.4 提供类型化 Git/草稿 MR、受信命令 profiles、Skill 能力检查与可选 Devbox 隔离编译 Skill。主循环、模型和状态仍在本机，远端仅执行指定源码提交的构建/测试任务。契约见 [开发能力](docs/module-spec/development.md)与[Devbox 编译](docs/module-spec/devbox.md)。
 
+v0.5 默认启用更强的[稳定请求前缀](docs/module-spec/prompt-cache.md)：固定 developer 指令、规范排序的完整允许工具清单、锚定且可恢复的动态上下文、跨 Turn 沿用的窗口投影与发送前漂移拦截。主模型、理解、Curator 和收尾统一接入；收尾保留 Schema 并用 `tool_choice=none` 关闭工具。配置为 `promptCache: {enabled: true, strict: true, sendKey: true}`；固定 Schema 增加窗口开销，实际缓存以 `model_calls.usage.cached_tokens` 为准，不承诺每次命中。
+
 与其他Agent对照学习：[Codex、Claude Code和Kaki的意图识别与Query改写](docs/intent-comparison.md)，区分主模型推理、前置QueryPlan、工具/Skill发现和权限分类，并标明公开源码、官方行为及未验证范围。
 
 当前操作手册与截图：[docs/app-guide.md](docs/app-guide.md)。架构：[docs/architecture.md](docs/architecture.md)。数据与接口契约：[core.md](docs/module-spec/core.md)、[app.md](docs/module-spec/app.md)。[v0.1 内核详解](docs/kaki-agent-guide.md)保留历史源代码摘录。

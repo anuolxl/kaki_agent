@@ -48,6 +48,8 @@ class Message:
     created_at: str = field(default_factory=now)
     # 派生的原生项预算，不写 canonical payload；旧消息由调用日志关联恢复。
     native_token_reserve: int | None = None
+    # 独立事件中的派生上下文；不污染原始消息，恢复时按相同位置重放。
+    prompt_context: dict[str, list[str]] = field(default_factory=dict)
 
     def payload(self) -> dict[str, Any]:
         # canonical JSON 只含事实内容；数据库 ID/时间在列中，token 预留是可重建派生值。

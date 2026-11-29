@@ -4,6 +4,8 @@ For the optional SSH compilation integration and its request/job schemas, see [D
 
 This module turns previously unavailable development operations into registered, executable capabilities. A user approval cannot install a tool. Raw `bash` remains outside `kaki_exec`; administrator-configured command profiles execute trusted scripts through a separate entry point. These are application checks, not an OS sandbox.
 
+In default v0.5 stable-prefix mode, `definitions()` sends all permitted schemas in canonical order; discovery/Skill activation still supplies selection metadata but does not grow the wire catalog. `promptCache.enabled=false` retains the deferred-schema behavior described below. See [stable prefix contract](prompt-cache.md) for window cost, guards and compatibility. Branch refresh appends a persisted context frame rather than replacing earlier instructions.
+
 ## Ownership and call order
 
 `Runtime.initialize → ToolRegistry → DevelopmentTools`. Each Turn resets deferred-tool activation and permission grants. `ContextEngine.prefix → Skills.resolve` loads metadata and at most the configured body budget. Ready selected Skills activate required deferred tools. `AgentLoop → ToolRegistry.prepare → registered preflight → PermissionService.authorize → recheck → snapshot when needed → journal running → execute → Store.commit_tool → paired observation → next model request`.

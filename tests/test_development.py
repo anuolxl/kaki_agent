@@ -294,6 +294,12 @@ async def test_skill_readiness_explicit_boundary_private_files_and_deferred_tool
         assert not rows[0]["ready"] and rows[0]["missing_commands"] == ["missing"]
         with pytest.raises(KakiError, match="受保护"):
             rt.context.skills.read(str(root / "private.py"))
+        baseline = rt.tools.definitions()
+        assert "kaki_mr" in {t["name"] for t in baseline}
+        await rt.tools.tool_search({"query": "kaki_mr"}, {})
+        rt.tools.begin_turn()
+        assert rt.tools.definitions() == baseline
+        config.prompt_cache.enabled = False
         assert "kaki_mr" not in {t["name"] for t in rt.tools.definitions()}
         result = await rt.tools.tool_search({"query": "kaki_mr"}, {})
         assert json.loads(result.text)["matches"][0]["name"] == "kaki_mr"

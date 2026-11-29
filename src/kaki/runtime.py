@@ -93,7 +93,10 @@ class Runtime:
         await self.store.open()
         if self.provider is None:
             self.provider = RightCodeProvider(
-                self.config, lambda record: self.store.run("call_record", record), self.image_part
+                self.config,
+                lambda record: self.store.run("call_record", record),
+                self.image_part,
+                cache_namespace=self.workspace.id,
             )
         self.context = ContextEngine(self.workspace, self.store, self.config, self.provider)
         self.understanding = UnderstandingService(self.config, self.provider)
@@ -285,6 +288,9 @@ class Runtime:
                     recovery=self.recovery.context(self.recovery_plan),
                 )
                 from .types import ModelResponse
+
+                window.metadata["manual_cache_boundary"] = True
+                await self.context.remember_projection(self.session_id, window)
 
                 answer = f"上下文已整理：路径={window.metadata['path']}，保留历史{len(window.metadata['included_ids'])}条，估算输入{window.estimated_tokens}/{window.budget.input_limit} tokens。原始历史和归档仍保留。"
                 message, _ = await self.store.run(
