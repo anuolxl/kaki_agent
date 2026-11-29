@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shlex
 import time
 
-from kaki.types import Message, ModelResponse, ProviderError, TurnResult
+from kaki.types import Message, ModelResponse, ProviderError, ToolResult, TurnResult
 
 
 def verification_status(commands):
@@ -102,6 +103,38 @@ class AgentLoop:
         hard_nudges = 0
         # 保存实际执行证据，不能由最终自然语言总结推断通过。
         verification = {"status": "not_run", "commands": []}
+        last_call = None
+        repeated_calls = 0
+        repeated_tool = None
+
+        def before_tool_call(call):
+            # INVARIANT: guard in proposal order, before approval/I/O, including safe-read batches.
+            # 调用ID不参与比较；本批触发后所有余项仍补观察，但不再启动执行。
+            nonlocal last_call, repeated_calls, repeated_tool
+            if repeated_tool is not None:
+                return ToolResult(
+                    "[Kaki] 重复调用保护已触发，本批后续调用未执行。", failed=True, executed=False
+                )
+            if not cfg.max_repeated_tool_calls:
+                return None
+            profile = (
+                rt.config.tools.commands.get(call.arguments.get("name"))
+                if call.name == "kaki_command" and isinstance(call.arguments.get("name"), str)
+                else None
+            )
+            if profile and profile.allow_repeated_calls and profile.capability == "external.read":
+                last_call, repeated_calls = None, 0
+                return None
+            signature = json.dumps([call.name, call.arguments], sort_keys=True, ensure_ascii=False)
+            repeated_calls = repeated_calls + 1 if signature == last_call else 1
+            last_call = signature
+            if repeated_calls <= cfg.max_repeated_tool_calls:
+                return None
+            repeated_tool = call.name
+            return ToolResult(
+                "[Kaki] 同一工具及参数连续重复，超过允许次数，本次未执行。", failed=True, executed=False
+            )
+
         # 执行上下文同时携带原文和派生理解，权限只使用 human_text。
         ctx = {
             "store": rt.store,
@@ -112,6 +145,7 @@ class AgentLoop:
             "human_text": request.human_text if request else user.content,
             "request": request,
             "before_mutation": before_mutation,
+            "before_tool_call": before_tool_call,
         }
         draft_last = 0.0
         draft_text = ""
@@ -233,6 +267,8 @@ class AgentLoop:
                 reminders = []
                 for call, result in zip(response.tool_calls, results, strict=True):
                     window.messages.append(observations[call.id])
+                    if repeated_tool is not None:
+                        continue
                     if result.denied:
                         from dataclasses import replace
 
@@ -268,6 +304,21 @@ class AgentLoop:
                             )
                         hard_count = 0
                         hard_nudges += 1
+                if repeated_tool is not None:
+                    # 所有planned调用已配对落库；本地结束说明不再请求模型或重放副作用。
+                    text = (
+                        f"[Kaki执行保护] 检测到同一工具及参数连续重复调用，允许次数为{cfg.max_repeated_tool_calls}。"
+                        "超出的调用及本批后续调用均未执行，本轮已中断。"
+                        "此前完成的操作和结果已保留，请检查后调整任务再继续。"
+                    )
+                    await rt.emit("turn.finalizing", turn, {"reason": "repeated_tool_calls"})
+                    msg, _ = await rt.store.run("commit_model", session, turn, ModelResponse(text=text))
+                    await rt.emit(
+                        "model.committed", turn, {"draft_id": "", "message_id": msg.id, "text": text}
+                    )
+                    return TurnResult(
+                        turn, "interrupted", text, "repeated_tool_calls", tool_count, failures, verification
+                    )
                 if reminders:
                     window.messages[-1] = await rt.context.append_context(
                         session, window.messages[-1], "\n".join(reminders)
