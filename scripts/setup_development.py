@@ -191,6 +191,7 @@ def install(args):
                 ],
                 capability=capability,
                 timeout=timeout,
+                allowRepeatedCalls=name == "devbox-status",
                 env={
                     **env,
                     **(
@@ -319,6 +320,7 @@ profile 的参数是 JSON arguments 数组，禁止将整段 Shell 命令作为�
                 argv=[interpreter, str(scripts / script)] + ([action] if action else []),
                 capability=capability,
                 timeout=timeout,
+                allowRepeatedCalls=name == "casegen-query",
                 allowArguments=True,
                 allowedFlags=flags,
                 pathFlags=reads,

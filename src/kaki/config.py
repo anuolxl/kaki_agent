@@ -30,6 +30,8 @@ class Defaults(Options):
     context_window_tokens: int = Field(default=65536, ge=1024)
     # 一次主循环的模型迭代上限；一次迭代可能提出多个工具。
     max_tool_iterations: int = Field(default=40, ge=1, le=200)
+    # 连续同名同参数调用的允许次数；0关闭，超出时在执行前结束当前Turn。
+    max_repeated_tool_calls: int = Field(default=3, ge=0, le=200)
     temperature: float = 0.1
     empty_recovery_enabled: bool = True
     post_tool_empty_max_nudges: int = 1
@@ -130,6 +132,8 @@ class CommandOptions(Options):
     timeout: int = Field(default=120, ge=1, le=3600)
     # 未开启时拒绝任何附加参数，防模型改写固定工作流。
     allow_arguments: bool = False
+    # 仅由可信配置豁免只读轮询；不改变授权或主循环总预算。
+    allow_repeated_calls: bool = False
     # 附加选项白名单；脚本本身还会校验参数语义。
     allowed_flags: list[str] = Field(default_factory=list)
     # 输入文件参数按工作区规范化并绑定内容 hash。
@@ -140,6 +144,12 @@ class CommandOptions(Options):
     files: dict[str, str] = Field(default_factory=dict)
     # 可信子进程覆盖，键保留大小写；不向模型展示这些值。
     env: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def repeat_policy_valid(self):
+        if self.allow_repeated_calls and self.capability != "external.read":
+            raise ValueError("allowRepeatedCalls仅允许external.read轮询profile")
+        return self
 
 
 class DiscoveryOptions(Options):

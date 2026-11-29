@@ -419,6 +419,11 @@ class ToolRegistry:
 
     async def prepare(self, call, ctx):
         # Schema、路径与能力预检串行进行；需要授权时先等明确选择，再返回固定操作。
+        before_call = ctx.get("before_tool_call")
+        if before_call is not None:
+            stopped = before_call(call)
+            if stopped is not None:
+                return None, None, stopped
         tool = self.tools.get(call.name)
         if not tool:
             return None, None, ToolResult("工具不存在：" + call.name, failed=True, executed=False)

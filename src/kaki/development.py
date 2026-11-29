@@ -251,6 +251,7 @@ class DevelopmentTools:
                     "description": profile.description,
                     "capability": profile.capability,
                     "timeout": profile.timeout,
+                    "allow_repeated_calls": profile.allow_repeated_calls,
                     "allowed_flags": profile.allowed_flags,
                     "path_flags": profile.path_flags,
                     "write_flags": profile.write_flags,

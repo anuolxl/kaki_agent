@@ -169,3 +169,10 @@ kaki-agent -C /path/to/repo doctor --probe
 交互操作与截图在本机浏览器中完成，原生 WebKit 窗口已实际启动并完成进程测试；原生窗口的自动化控制接口超时，因此未声称通过自动化点击原生红色关闭按钮。浏览器页面的 Control+C 可能被宿主截获，测试以退出按钮和进程 SIGINT 为准。
 
 ![停止本轮后输入恢复可用](images/app/stopped.jpg)
+
+
+## 完全重复工具调用保护（v0.5.2）
+
+默认同一工具与相同JSON参数连续允许3次，第4次在执行前结束本轮，状态interrupted，原因repeated_tool_calls。调用ID、JSON键顺序不影响比较；改变参数或工具会重新计数。此前操作、测试和日志保留，App/TUI继续可用，可以调整任务后提交新Turn；不会自动撤销文件，也不会额外调用模型总结。
+
+在现有配置的agents.defaults中设置maxRepeatedToolCalls，0表示关闭，1–200表示允许连续次数。只读轮询profile可由本地配置设置allowRepeatedCalls=true，且capability必须为external.read；它仍受原权限、超时与主循环上限控制。修改配置后重启已有进程。不是所有工具失败或所有无进展场景都会触发，A-B交替调用仍由既有主循环预算约束。
