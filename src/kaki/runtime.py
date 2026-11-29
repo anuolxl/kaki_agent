@@ -16,6 +16,7 @@ from kaki.checkpoint import Checkpoint
 from kaki.config import Config, safe_error
 from kaki.context import ContextEngine
 from kaki.decisions import DecisionService
+from kaki.lark_mcp import LarkMcp
 from kaki.loop import AgentLoop, verification_evidence, verification_status
 from kaki.permissions import PermissionService
 from kaki.provider import RightCodeProvider
@@ -37,6 +38,9 @@ class Runtime:
         self.store = Store(workspace.state / "kaki.sqlite3", workspace.id)
         self.provider = provider
         self.browser = BrowserMcp(workspace, config)
+        self.lark = LarkMcp(workspace, config)
+        self.lark_warning = None
+        self._lark_attempted = False
         # 依赖需要异步 initialize 后才可用，构造 Runtime 不等于已经组装窗口。
         self.context = None
         self.tools = None
@@ -102,7 +106,13 @@ class Runtime:
         self.understanding = UnderstandingService(self.config, self.provider)
         # 注册真实能力并把依赖检查回调接到 Skill 目录；口头“开放”不会改变工具表。
         self.tools = ToolRegistry(
-            self.workspace, self.config, self.context, self.browser, self.ask_user, self.permissions
+            self.workspace,
+            self.config,
+            self.context,
+            self.browser,
+            self.ask_user,
+            self.permissions,
+            lark=self.lark,
         )
         self.context.skills.available_tools = self.tools.available_names
         self.context.skills.available_commands = self.tools.development.available_commands
@@ -144,6 +154,7 @@ class Runtime:
         self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
         if connect_browser:
             await self.ensure_browser()
+            await self.ensure_lark()
         self.initialized = True
         await self.emit(
             "runtime.ready",
@@ -151,6 +162,7 @@ class Runtime:
                 "session_id": self.session_id,
                 "browser_tools": len(self.browser.tools),
                 "browser_warning": self.browser_warning,
+                "lark_warning": self.lark_warning,
                 "recovery": self.recovery_plan,
             },
         )
@@ -170,6 +182,21 @@ class Runtime:
         except Exception as exc:
             self.browser_warning = safe_error(exc)
             await self.emit("runtime.warning", data={"text": "浏览器未连接：" + self.browser_warning})
+
+    async def ensure_lark(self):
+        # 连接只准备标准MCP桥；是否有云端文档权限以实际调用为准。
+        if not self.lark.enabled or self._lark_attempted:
+            return
+        self._lark_attempted = True
+        await self.emit("runtime.status", data={"text": "正在连接飞书文档MCP…"})
+        try:
+            await self.tools.connect_lark()
+        except asyncio.CancelledError:
+            self._lark_attempted = False
+            raise
+        except Exception as exc:
+            self.lark_warning = safe_error(exc)
+            await self.emit("runtime.warning", data={"text": "飞书MCP未连接：" + self.lark_warning})
 
     async def new_session(self, title="新会话"):
         # 新会话改变后续任务的历史作用域；活跃 Turn 结束前不能切走执行对象。
@@ -433,6 +460,7 @@ class Runtime:
         # 先关闭接单/新快照通道，再取消活动任务并逆序释放资源。
         self.closed = True
         await self.cancel()
+        await self.lark.close()
         await self.browser.close()
         if self.provider and hasattr(self.provider, "close"):
             await self.provider.close()

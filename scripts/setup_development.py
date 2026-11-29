@@ -69,7 +69,7 @@ def install(args):
     skills.mkdir(exist_ok=True, mode=0o700)
     source = Path(__file__).resolve().parents[1] / "skills"
     installed = []
-    for name in ("kaki-code-development", "kaki-code-review", "kaki-prepare-mr"):
+    for name in ("kaki-code-development", "kaki-code-review", "kaki-prepare-mr", "kaki-lark-document"):
         target = skills / name
         target.mkdir(exist_ok=True, mode=0o700)
         shutil.copy2(source / name / "SKILL.md", target / "SKILL.md")

@@ -177,4 +177,8 @@ uv run python scripts/validate_live.py --workspace /tmp/kaki-validation-new/kaki
 
 ## 当前边界
 
-每个 Runtime 只支持一个 Git 工作区、一个活跃 Turn，使用 Right Code Responses、本地知识与浏览器 MCP。App 可打开多个项目，项目间不共享会话或写权限。可选 Devbox Skill 使用受控的远端编译 worker；无多 Agent、通用远程 Agent RPC、自动跨仓协调、Myna 服务、云端 SkillForge 或完整评测平台。Shell 是宿主机进程，路径检查与少量命令拒绝不是操作系统安全沙箱；仅在可信本地工作区使用。
+每个 Runtime 只支持一个 Git 工作区、一个活跃 Turn，使用 Right Code Responses、本地知识、浏览器 MCP 和可选飞书文档 MCP。App 可打开多个项目，项目间不共享会话或写权限。可选 Devbox Skill 使用受控的远端编译 worker；无多 Agent、通用远程 Agent RPC、自动跨仓协调、Myna 服务、云端 SkillForge 或完整评测平台。Shell 是宿主机进程，路径检查与少量命令拒绝不是操作系统安全沙箱；仅在可信本地工作区使用。
+
+## 飞书文档 MCP（v0.6）
+
+已有 bytedcli/lark-cli 及用户登录后，执行 `kaki-agent setup --lark`，重启App/TUI。Kaki连接现有 `bytedcli mcp --allow-domains lark --load-mode lazy`，只注册文稿准备、文档读取/创建/追加或精确修订工具；不开放通用命令、消息发送或权限管理。浏览器MCP继续独立工作。用 `$kaki-lark-document` 了解真实回执、修订号和未知结果处理；完整配置、字段与边界见 [飞书MCP契约](docs/module-spec/lark.md)。
