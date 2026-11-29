@@ -120,7 +120,11 @@ class Runtime:
             Tool(
                 "kaki_artifact_read",
                 "Read full stored text tool output by artifact_id with exact character pagination.",
-                {"artifact_id": string(), "offset": integer(), "limit": integer("characters", 100, 16000)},
+                {
+                    "artifact_id": string(),
+                    "offset": integer("0-based character position", 0, None),
+                    "limit": integer("characters", 100, 16000),
+                },
                 ["artifact_id"],
                 "READ",
                 self.tools.artifact_read,
