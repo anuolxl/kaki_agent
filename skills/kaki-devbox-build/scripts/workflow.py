@@ -195,7 +195,7 @@ async def main(args):
         if not args.repo or not re.fullmatch(r"[0-9a-f]{40}", args.commit or ""):
             raise ValueError("prepare requires repo and exact 40-character commit")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,180}", args.branch or "") or ".." in args.branch:
-            raise ValueError("prepare requires a valid pushed source branch")
+            raise ValueError("prepare requires a valid committed source branch")
         expected = "byteview-mp-cpp-sdk" if args.repo == "sdk" else "byteview-mp-media_platform"
         origin = await run_process(["git", "remote", "get-url", "origin"], Path.cwd(), 15)
         if not re.search(r"[:/]larkvc/" + re.escape(expected) + r"(?:\.git)?$", origin["stdout"].strip()):

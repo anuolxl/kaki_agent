@@ -53,3 +53,9 @@ devbox-cancel --task <task> --job <job>仅对经PID/父子关系/进程组核验
 Media native构建还需要build.sh声明的ONNX与白板SDK。用devbox-build --repo media --mode media-deps --task <task> --job media-deps-<sha8> --sdk-commit <SDK完整SHA>先准备：仅从go.mod锁定的byteview-silero-vad提取其onnxruntime.tar.gz、执行锁定白板模块自带下载器，输出到本job私有目录并记录SHA；不运行会改netrc/共享库的整个build.sh。media-build必须核对NativeDependencyManifest，使用对应头文件/库；构建后通过配套loader --list验证实际解析到同一SDK库SHA。
 
 分层验证：media-build为CGO=1的Linux原生编译及ELF依赖解析；media-test遵循README/Makefile/CI的CGO=0 Stub单元测试，不混称原生Go测试。C++ SDK自身的68项callback/EventBus原生测试另外执行。此流程不启动服务或模拟真实RTC会议。
+
+## 本地提交与锁定SDK依赖
+
+prepare校验本地refs/heads/<branch>等于完整SHA，再生成并校验bundle；无需先推送，未提交文件不会传输。Git SSH认证缺失仅阻塞push/MR，不自动阻塞已有源码的隔离编译。相同task的owner/HEAD/产物校验仍执行，不能冒充远端已验证。
+
+Media构建需要同一task下的SDK源码和对应sdk-build产物。若capabilities提供devbox-sdk-prepare-<sha12>，先核对它的锁定版本与当前go.mod一致，再用该profile仅传--task准备SDK；固定源码镜像是管理员从本地SDK仓按锁定SHA创建的独立副本，不能修改SDK源码或改用其它版本。随后用原devbox-build的sdk-build模式并查同job终态，再准备Media精确提交，依序media-deps/media-build/media-test。缺少SDKprofile或依赖物料时给出实际缺口，不能仅因未push就宣告不能编译。

@@ -16,7 +16,7 @@ metadata:
 连接失败时区分网络、host key和认证错误；不复制私钥或Token，不自动开启
 agent forwarding，不修改全局SSH/Go配置来绕过问题。
 
-编译前记录本地已提交、已推送的精确SHA及对应新分支；SDK与Media Platform
+编译前记录本地已提交的精确SHA及对应分支；Git bundle从本地refs/heads生成，不要求先push。远端推送、MR和CI是独立步骤，不能把本地快照标成已推送；SDK与Media Platform
 分别验证，保留master、release和用户现有分支。使用专用隔离源码目录，
 不在已有脏工作区reset、stash或覆盖。后台任务使用固定job ID，结果不明
 先查同一job，不重复启动；编译/测试退出0与SDK发布、部署、MR合入分别判断。
