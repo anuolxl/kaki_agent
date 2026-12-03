@@ -38,10 +38,10 @@ open "$HOME/Applications/Kaki.app"
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 kaki-agent --version
-kaki-agent setup --import-config /Users/bytedance/.pico/config.json
+kaki-agent setup
 ```
 
-`setup` 仅复制兼容的 OpenAI 配置及模型参数，生成 Kaki 自己的 `~/.kaki/config.json`（0600），不会修改旧配置或显示密钥。没有旧配置时运行 `kaki-agent setup`，以隐藏输入填写 Right Code Key。
+`setup` 以隐藏输入接收 Right Code Key，生成 Kaki 自己的 `~/.kaki/config.json`（0600），不会显示密钥。需要导入已有兼容配置时，使用 `kaki-agent setup --import-config /path/to/kaki-config.json`；只复制支持的 OpenAI 配置及模型参数，不修改源文件。
 
 ## 从任意目录启动
 

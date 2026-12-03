@@ -296,7 +296,7 @@ def kaki_home() -> Path:
 
 
 def config_path(path: Path | None = None) -> Path:
-    # 显式配置优先，否则使用 Kaki 自己的私密配置，不从 Pico 路径猜测。
+    # 显式配置优先，否则使用 Kaki 自己的私密配置。
     return (path or Path(os.environ.get("KAKI_CONFIG") or kaki_home() / "config.json")).expanduser()
 
 

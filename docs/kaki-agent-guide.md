@@ -6,7 +6,7 @@
 
 本文已从实施前技术方案重写为 **Kaki Agent v0.1 当前实现的原理、架构与操作手册**。代码位于 `/Users/bytedance/github/kaki_agent`，Python 3.12，分支 master；代码检查点为 `3e5540d`（本地提交，未推送）。验收发生于 2026-11-10 至 2026-11-11，本篇的现状结论来自实际源码、本地测试、Right Code 接口结果、实际 Textual TUI 及 Playwright MCP。
 
-先读 01–03 建立整体模型；04 按模块阅读；05 深入上下文；06–08 查数据、接口与恢复；09–10 直接按命令使用；11 看真实验收与截图；12 查边界和与 Pico 的关系。目录由飞书原生标题生成，模块图仍复用原技术文档的画板。
+先读 01–03 建立整体模型；04 按模块阅读；05 深入上下文；06–08 查数据、接口与恢复；09–10 直接按命令使用；11 看真实验收与截图；12 查能力边界和后续演进。目录由飞书原生标题生成，模块图仍复用原技术文档的画板。
 
 ## 00.1 已交付范围
 
@@ -656,7 +656,7 @@ def wire_input(messages: list[Message], resolve_part=None) -> tuple[str, list[di
 ![ToolRegistry与本地执行：控制与数据的当前流向](diagrams/m06-tools.svg)
 
 
-注册表保存Tool.name/description/parameters/effect/execute/safe_read。原生工具由kaki_命名，不复用pico变量。Draft202012Validator校验参数，仅对十进制整数串做有限兼容转换；无注册工具、坏参数、路径或超时错误返回failed观察。
+注册表保存Tool.name/description/parameters/effect/execute/safe_read。原生工具统一使用kaki_命名。Draft202012Validator校验参数，仅对十进制整数串做有限兼容转换；无注册工具、坏参数、路径或超时错误返回failed观察。
 
 kaki_read_file按行分页并返回SHA256，8MiB读上限；kaki_search用rg固定字符串或显式regex；kaki_write_file支持expected_hash并原子落盘；kaki_edit_file要求唯一old_text锚点，默认拒绝重复匹配并保留CRLF；kaki_exec用非login Bash、有界超时与进程组TERM/KILL，不继承KAKI Key变量。
 
@@ -1325,7 +1325,7 @@ stateDiagram-v2
 
 messages表保留完整提交后的会话；ContextPlan只是本次选择哪些ID、哪些归档引用、哪些工作状态。模型窗口可以省略原文，但原始Session与附件保留，能够精确按ID/归档取回。摘要、manifest snippet和working state有损，不能充当唯一事实源。
 
-Pico的核心机制被按当前单仓/Responses场景重新实现，而非复制Pico全部插件与Provider。保护策略采用最初3个完整用户消息组，避免裁剪时切碎早期约束；保护内容本身超限会显式失败。
+上下文管理围绕单仓与Responses原生项重放场景设计。保护策略采用最初3个完整用户消息组，避免裁剪时切碎早期约束；保护内容本身超限会显式失败。
 
 ## 05.2 预算公式
 
@@ -1806,7 +1806,7 @@ finish_turn:   悬空工具关闭 + 不可变终态 + 结果/快照引用 + fini
 
 ## 09.1 当前机器的真实部署
 
-代码：`/Users/bytedance/github/kaki_agent`；分支master；Python 3.12.16；uv 0.13.7。项目.venv与uv tool环境分开，入口`~/.local/bin/kaki-agent`以editable方式指向仓库。Right Code配置已安全复制至`~/.kaki/config.json`，不会修改Pico配置或在文档中展示Key。
+代码：`/Users/bytedance/github/kaki_agent`；分支master；Python 3.12.16；uv 0.13.7。项目.venv与uv tool环境分开，入口`~/.local/bin/kaki-agent`以editable方式指向仓库。Right Code配置保存在`~/.kaki/config.json`，文档中不展示Key。
 
 当前依赖锁定openai 2.54.0、textual 8.2.8、mcp 1.30.0、tiktoken 0.14.0，Playwright MCP 0.0.85；doctor真实发现25个浏览器工具。当前Right Code base为https://api.site/v1，模型配置openai/gpt-5.6-sol；这些是此机器已验证的配置，不是对所有Right Code账号的通用承诺。
 
@@ -1832,11 +1832,11 @@ brew install --cask google-chrome
 ## 09.3 配置Key、Base和模型
 
 ```bash
-# 本机已有兼容配置，安全复制支持的字段；不显示Key
-kaki-agent setup --import-config /Users/bytedance/.pico/config.json
-
-# 没有旧配置时使用隐藏输入
+# 使用隐藏输入填写Key，保存到Kaki私密配置
 kaki-agent setup
+
+# 可选：从已有兼容配置中复制支持的字段，不显示Key
+kaki-agent setup --import-config /path/to/kaki-config.json
 ```
 
 Key默认在`~/.kaki/config.json`，不是必须写到.bashrc/.bash_profile。Shell profile只需配置PATH。setup已有Key时不会再次提示；如需换Key，在本机安全编辑该0600文件或使用环境覆盖，不要把Key提交进Git或贴到文档。
@@ -1872,7 +1872,7 @@ kaki-agent -C /path/to/single-git-repo --resume last
 uv run --project /Users/bytedance/github/kaki_agent kaki-agent -C /path/to/single-git-repo
 ```
 
-uv的--project指Kaki源码/依赖；Kaki的-C指被修改的目标仓库，二者不要混淆。不要在目标项目中用系统同名pico猜测入口。Kaki实现了-C/--cwd，不沿用Pico CLI不存在的参数。
+uv的--project指Kaki源码/依赖；Kaki的-C/--cwd指被修改的目标仓库。使用kaki-agent作为启动入口，参数放在子命令之前。
 
 ## 09.5 环境诊断和付费探针
 
@@ -1949,9 +1949,8 @@ SKILL
 | 现象 | 定位与操作 |
 |---|---|
 | kaki-agent找不到 | command -v kaki-agent；确认uv tool安装和~/.local/bin PATH；也可uv run --project显式启动 |
-| 被当成系统pico | 命令应为kaki-agent；-C是Kaki自己的参数 |
 | 认证失败 | 检查providers.openai.apiKey与其Right Code渠道；apiBase含/v1；不要把平台名当模型名 |
-| 配置报未知字段 | 当前仅兼容已实现子集；不要整份旧Pico配置原样复制，使用setup --import-config |
+| 配置报未知字段 | 只填写已实现的配置字段；导入兼容配置时使用setup --import-config /path/to/kaki-config.json |
 | 浏览器未连接 | doctor --browser；检查node/npx/Chrome、MCP日志；browser profile在项目状态目录 |
 | 另一个任务占用工作区 | 等其结束/取消；不要删除execution.lock以绕过活跃进程 |
 | context_overflow | /context看固定前缀/Schema/当前请求；缩小输入/工具输出；按真实模型能力调整cap |
@@ -2047,25 +2046,9 @@ uv run python scripts/validate_live.py --workspace /tmp/kaki-validation-new/kaki
 该脚本会真实调用模型、浏览器并产生API费用，输出实际SVG、events.jsonl、live-report.json与恢复结果，且只允许明确的disposable pricing fixture。当前本机原始证据在/private/tmp/kaki-evidence；私有会话和代码日志不应公开上传。
 
 
-# 12 与Pico的联系、差异和当前限制
+# 12 当前限制与后续演进
 
-## 12.1 保留的机制与重新实现的部分
-
-| 主题 | 与Pico的联系 | Kaki当前实现与取舍 |
-|---|---|---|
-| 主循环 | 模型→工具→观察→下一轮，有界恢复 | 独立AgentLoop与Runtime；无本地RPC |
-| 配置 | providers.openai/agents.defaults等key与camel/snake | KAKI前缀、.kaki目录；只兼容已实现字段 |
-| 上下文 | Curator、manifest、working state、归档、闭包、预算与回退 | 针对Responses原生项重放；单仓本地知识 |
-| Provider | 统一模型响应和工具语义 | 仅Right Code Responses，不做多Provider路由 |
-| 工具与MCP | 统一工具定义/调用/结果 | 本地文件+Shell+浏览器MCP，未接其余MCP |
-| 会话与恢复 | 原始历史持久、恢复继续 | SQLite短事务执行日志、UNKNOWN语义与项目隔离 |
-| 快照 | 工作区执行前后基线与恢复 | 独立shadow Git，避免用户index变更 |
-| 记忆/Skills | 背景知识与渐进注入 | 本地显式Memory和Skills，无Myna/远端SkillForge依赖 |
-| 可观测与评测 | 需要运行证据和Token统计 | 本地model_calls/events/traces；无完整Pico评测平台 |
-
-Pico参考源码为d6c7a648，当前Kaki是独立实现；遵循Apache-2.0并在LICENSE/NOTICE记录来源。并非把Pico所有模块直接重命名，也不宣称完整复刻其全部产品能力。独立对比文档保留原设计阶段的比较，本篇现状以当前源码和验收为准。
-
-## 12.2 当前明确没有的能力
+## 12.1 当前明确没有的能力
 
 - 多Agent、嵌套Agent、远程worker、RPC gateway、跨仓协调与事务。
 - 多模型自动路由、模型切换后任意重放旧原生reasoning、多Provider完全兼容。
@@ -2074,7 +2057,7 @@ Pico参考源码为d6c7a648，当前Kaki是独立实现；遵循Apache-2.0并在
 - OS级Shell沙箱、任意本地恶意代码隔离、浏览器网络副作用回滚。
 - 无限工具日志保留、无限上下文、未来SQLite版本自动迁移、自动状态目录移动。
 
-## 12.3 使用前必须理解的真实边界
+## 12.2 使用前必须理解的真实边界
 
 文件工具的路径边界、凭据文件拒绝和部分Shell命令拒绝，是本地编码防误操作措施。Shell运行在宿主机，代码和MCP server拥有相应进程权限，不能当作安全隔离；只在可信项目和可信工具配置中使用。
 
@@ -2082,7 +2065,7 @@ Token估算与模型摘要都有误差；原文可检索不代表每次语义选
 
 文件恢复通过预览和hash防止覆盖任务结束后的编辑，但无法识别任务执行期间外部编辑器写入的所有权，也不是多文件原子事务。测试命令退出0证明已执行的那个命令，不证明业务覆盖完整；未运行MR CI则不能声称CI通过。
 
-## 12.4 后续演进的真实接缝
+## 12.3 后续演进的真实接缝
 
 需要多Agent时，在Runtime之外增加显式调度与独立子任务/工作区租约，不让主循环递归创建无限Agent；需要更多Provider时，在完整native reasoning契约与模型切换策略明确后扩展Provider；需要更多MCP时，按effect和权限声明接入，不仅复制Schema；需要可靠自动压缩质量时，增加脱敏长会话基准与任务成功率评测。
 

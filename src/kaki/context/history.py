@@ -1,7 +1,4 @@
-"""Tool-group closure and whole-user-turn selection, informed by Pico HistoryTrimmer.
-
-Upstream reference: htxoffical/pico-harness d6c7a648, Apache-2.0; see NOTICE.
-"""
+"""Keep tool exchanges closed and select whole user-turn groups within the context budget."""
 
 from __future__ import annotations
 
