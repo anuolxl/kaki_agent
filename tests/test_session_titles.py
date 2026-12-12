@@ -89,7 +89,7 @@ class TitleProvider:
 @pytest.mark.parametrize("invalid,block", [(False, False), (True, False), (False, True)])
 async def test_optional_model_once_isolated_and_persisted(workspace, config, invalid, block):
     config.session_titles.use_model = True
-    config.session_titles.timeout_seconds = 0.1
+    config.session_titles.timeout_seconds = 2
     provider = TitleProvider(invalid=invalid, block=block)
     rt = Runtime(workspace, config, provider=provider)
     try:
@@ -181,3 +181,22 @@ async def test_app_title_refresh_and_optional_store_failure(workspace, config, m
     finally:
         app.subscribers.discard(queue)
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_title_request_respects_full_window_before_network(workspace, config):
+    from kaki.session_titles import refine_title
+
+    config.agents.defaults.context_window_tokens = 1024
+    provider = TitleProvider()
+    rt = Runtime(workspace, config, provider=provider)
+    await rt.store.open()
+    try:
+        sid = await rt.store.run("new_session")
+        turn, user, _ = await rt.store.run("accept_turn", sid, "修改退出码。" + "上下文预算测试" * 900)
+        await refine_title(rt, user)
+        assert provider.calls == []
+        assert (await rt.store.run("session", sid))["title"] == local_title(user.content)
+        assert len(await rt.store.run("messages", sid)) == 1
+    finally:
+        await rt.store.close()

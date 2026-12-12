@@ -26,15 +26,15 @@ v0.5 默认启用更强的[稳定请求前缀](docs/module-spec/prompt-cache.md)
 
 ## 安装与本机部署
 
-需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）；macOS原生入口还需要Xcode Command Line Tools（`clang`）。本机固定部署源码为 `/Users/bytedance/github/kaki_agent-v0.3`（目录名保留，当前版本0.7.2），全局 `kaki-agent`/`kaki-app` 指向该目录。主源码仓为 `/Users/bytedance/github/kaki_agent`。
+需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）；macOS原生入口还需要Xcode Command Line Tools（`clang`）。本机固定部署源码为 `/Users/bytedance/github/kaki_agent-runtime-0.7.2`（固定版本运行副本，当前版本0.7.2），全局 `kaki-agent`/`kaki-app` 指向该目录。主源码仓为 `/Users/bytedance/github/kaki_agent`。旧 `kaki_agent-v0.3` 中未提交的本地改动保留，不在部署时覆盖；运行副本从已审查提交创建，避免混入这些改动。
 
 ```bash
-cd /Users/bytedance/github/kaki_agent-v0.3
+cd /Users/bytedance/github/kaki_agent-runtime-0.7.2
 uv python install 3.12
 uv sync --python 3.12 --extra dev --locked
 mkdir -p "$HOME/.kaki"
 uv export --locked --no-dev --no-emit-project --no-hashes --format requirements.txt --output-file "$HOME/.kaki/runtime-constraints.txt"
-uv tool install --editable /Users/bytedance/github/kaki_agent-v0.3 --python 3.12 --force --constraints "$HOME/.kaki/runtime-constraints.txt"
+uv tool install --editable /Users/bytedance/github/kaki_agent-runtime-0.7.2 --python 3.12 --force --constraints "$HOME/.kaki/runtime-constraints.txt"
 uv run python scripts/install_macos_app.py
 open "$HOME/Applications/Kaki.app"
 ```

@@ -70,13 +70,18 @@ async def refine_title(runtime, user):
             return
         option = runtime.config.session_titles
         async with asyncio.timeout(option.timeout_seconds):
+            from kaki.context.tokens import estimate
+
+            messages = [
+                Message("system", INSTRUCTION),
+                Message("user", json.dumps({"task": redact_text(user.content)[:4000]}, ensure_ascii=False)),
+            ]
+            cap = runtime.config.agents.defaults.context_window_tokens
+            margin = max(128, int(cap * 0.02))
+            if await asyncio.to_thread(estimate, messages, [TOOL]) > cap - option.max_tokens - margin:
+                raise ValueError("title_input_budget")
             response = await runtime.provider.complete(
-                [
-                    Message("system", INSTRUCTION),
-                    Message(
-                        "user", json.dumps({"task": redact_text(user.content)[:4000]}, ensure_ascii=False)
-                    ),
-                ],
+                messages,
                 [TOOL],
                 max_tokens=option.max_tokens,
                 kind="session_title",
