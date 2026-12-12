@@ -295,7 +295,7 @@ class PermissionOptions(Options):
 class SessionTitleOptions(Options):
     # Model-assisted naming is optional; deterministic topic titles remain available offline.
     use_model: bool = True
-    timeout_seconds: float = Field(default=8, ge=0.1, le=30)
+    timeout_seconds: float = Field(default=30, ge=0.1, le=60)
     max_tokens: int = Field(default=256, ge=32, le=1024)
 
 

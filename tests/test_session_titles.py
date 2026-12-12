@@ -4,9 +4,9 @@ import json
 import pytest
 
 from kaki.runtime import Runtime
-from kaki.session_titles import TOOL, local_title, valid_title
+from kaki.session_titles import local_title, valid_title
 from kaki.store import Store
-from kaki.types import ModelResponse, ToolCall, TurnResult
+from kaki.types import ModelResponse, TurnResult
 
 
 def test_summary_fallback_and_untrusted_title_validation():
@@ -78,7 +78,7 @@ class TitleProvider:
                 finally:
                     self.title_cancelled.set()
             title = "x" * 100 if self.invalid else "修复参数解析退出码"
-            return ModelResponse(tool_calls=[ToolCall("n", TOOL["name"], {"title": title})])
+            return ModelResponse(text=json.dumps({"title": title}, ensure_ascii=False))
         return ModelResponse(text="本轮回答，不修改文件。")
 
     async def close(self):
