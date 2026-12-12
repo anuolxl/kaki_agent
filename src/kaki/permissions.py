@@ -18,6 +18,18 @@ GLOBAL_NO_WRITE = re.compile(
     r"只(?:回答|读|分析|介绍|解释)|不(?:要|得|能)?(?:修改|改动|编辑|写入)(?:任何|本地|仓库)?(?:文件|代码|工作区)|read[ -]?only|do not (?:edit|modify|write)(?: files| code)?[.!]?$",
     re.I,
 )
+
+
+def global_no_write(text: str) -> bool:
+    # A denial term negated by the human is not a new grant; other hard denials remain intact.
+    for match in GLOBAL_NO_WRITE.finditer(text):
+        is_read_only = re.fullmatch(r"只读|read[ -]?only", match.group(), re.I)
+        negated = re.search(r"(?:不是|并非|而非|\bnot)\s*$", text[: match.start()], re.I)
+        if not (is_read_only and negated):
+            return True
+    return False
+
+
 BLOCKED_BROWSER_TOOLS = {"run_code", "evaluate", "install", "file_upload"}
 
 
@@ -312,7 +324,7 @@ class PermissionService:
         if mode in {"read_only", "ask"}:
             return False
         if cap == "workspace.write":
-            if not edit_request(human) or GLOBAL_NO_WRITE.search(human):
+            if not edit_request(human) or global_no_write(human):
                 return False
             paths = re.findall(
                 r"[A-Za-z0-9_./-]+\.(?:py|go|js|ts|json|md|yaml|yml|toml|txt)(?![A-Za-z0-9_])", human
@@ -336,11 +348,11 @@ class PermissionService:
 
     def restriction(self, operation, human):
         # 明确禁止项优先于自动范围判断和临时授权，避免“允许”覆盖用户排除路径。
-        if operation.capability == "workspace.write" and GLOBAL_NO_WRITE.search(human):
+        if operation.capability == "workspace.write" and global_no_write(human):
             return "当前用户明确限制文件写入"
         if operation.capability == "test.execute" and NO_TEST.search(human):
             return "当前用户明确禁止运行测试"
-        if operation.capability.startswith("git.") and GLOBAL_NO_WRITE.search(human):
+        if operation.capability.startswith("git.") and global_no_write(human):
             return "只读任务不允许修改Git状态"
         denied_actions = {
             "git.push": r"(?:不(?:要|得|能)?|先别|禁止)\s*(?:推送|push)|(?:do not|don't)\s+push",

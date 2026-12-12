@@ -246,3 +246,34 @@ async def test_full_access_honors_explicit_delivery_prohibitions(workspace, conf
         assert result.denied and not result.executed
     finally:
         await rt.close()
+
+
+def test_negated_read_only_label_is_not_a_hard_denial_or_a_grant():
+    from kaki.permissions import global_no_write
+
+    for text in [
+        "本轮明确授权推送，不是只读状态查询",
+        "并非只读，请创建Draft MR",
+        "This is not read-only; push the new branch",
+    ]:
+        assert not global_no_write(text)
+    for text in [
+        "只读检查，禁止推送",
+        "不是只读查询，但是后续只读",
+        "请只回答，不修改文件",
+        "read-only review",
+        "not read-only, do not modify code",
+    ]:
+        assert global_no_write(text)
+
+
+def test_negated_read_only_keeps_explicit_push_denial(workspace, config):
+    from types import SimpleNamespace
+
+    from kaki.permissions import PermissionService, PreparedOperation
+
+    service = PermissionService(SimpleNamespace(workspace=workspace, config=config))
+    op = PreparedOperation("kaki_git", "git.push", str(workspace.root), "fixed")
+    assert service.restriction(op, "本轮授权推送，不是只读状态查询") is None
+    assert service.restriction(op, "不是只读，但是不要推送") == "当前用户明确禁止此操作"
+    assert service.restriction(op, "仍然只读，允许推送") == "只读任务不允许修改Git状态"

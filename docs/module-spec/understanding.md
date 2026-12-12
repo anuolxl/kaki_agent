@@ -94,3 +94,8 @@ SQLite schema3新增decisions，外键关联session/turn；取消或进程恢复
 ## v0.6.6 会话授权来源
 
 用户在会话创建/管理界面或TUI `/new full_access`、`/permissions full_access` 作出的选择持久化到sessions.permission_mode，新会话默认full_access。PermissionService在既有硬预检/明确禁止项之后，按会话字段直接授权，避免每Turn清空临时grants后再问相同权限；ask模式保留本节之前的交互策略。模式变化仅允许无活跃任务时，既有会话迁移保持ask。模型推导、Query改写和Skill仍不能设置这个字段；Understanding的任务澄清与授权弹窗是不同类型，缺少信息仍正常澄清。字段/迁移/API及测试见core.md、app.md和tests/test_session_permissions.py。
+
+
+### 明确否定的只读标签
+
+权限硬限制通过`global_no_write`检查人类原文。`不是只读`、`并非只读`、`而非只读`和`not read-only`只消除该被否定的标签误命中，不反向授予写权限；同文中的真正只读限制、禁止文件写入/推送、配置read_only上限和分支/路径校验继续优先。工具/Skill/模型改写仍不能提供授权。测试覆盖中文/英文否定、后续正向只读和显式禁止推送；这是词法边界修复，不是通用否定/阶段语义解析器。
