@@ -186,3 +186,6 @@ flowchart TD
 新会话默认显示“新会话”，首任务接受事务产生主题短标题，独立限时模型可再精炼一次；不再把前50字符当标题。正文和侧栏preview仍保留真实任务，title只用于导航。显式名称与人工重命名不覆盖，后续Turn不改名；旧会话不迁移。Config、事件、CAS及失败边界见core.md的v0.7.2节。
 
 AppController.observe对session.title发送reload，客户端按当前wid/sid读取Store.detail与session_summaries，避免A的命名结果覆盖B。界面已有textContent渲染，标题不会作为HTML。TUI显示新命名事件，/sessions可查看持久标题。等待首任务命名时仍属finishing，直到Runtime与外层_execute返回才显示完成。
+
+
+TUI终态门补充：turn.finished是持久事实通知，仍可能早于Runtime Task释放租约。consume_events在同一活跃Turn内等待对应Task完成后，才设置绿色状态和turn_done；submit_text也拒绝在该UI收尾门打开前提交新任务，防止下一次Enter被旧Task的active检查吞掉。等待不阻塞事件循环，关闭消费者不取消被shield保护的Runtime任务，进程关闭仍由Runtime.close拥有取消。
