@@ -85,3 +85,7 @@ SQLite schema3新增decisions，外键关联session/turn；取消或进程恢复
 ## v0.4 开发能力补充
 
 开发工具、受信命令、Skill依赖和发现、授权与分支切换后上下文刷新，以[development模块契约](development.md)为准。 新增字段均提供向后兼容默认值，SQLite仍为schema3；旧版关于“不支持Git写操作”的限制仅适用于旧版和kaki_exec模板，不再代表kaki_git/命名profile。
+
+## v0.6.6 会话授权来源
+
+用户在会话创建/管理界面或TUI `/new full_access`、`/permissions full_access` 作出的选择持久化到sessions.permission_mode，新会话默认full_access。PermissionService在既有硬预检/明确禁止项之后，按会话字段直接授权，避免每Turn清空临时grants后再问相同权限；ask模式保留本节之前的交互策略。模式变化仅允许无活跃任务时，既有会话迁移保持ask。模型推导、Query改写和Skill仍不能设置这个字段；Understanding的任务澄清与授权弹窗是不同类型，缺少信息仍正常澄清。字段/迁移/API及测试见core.md、app.md和tests/test_session_permissions.py。

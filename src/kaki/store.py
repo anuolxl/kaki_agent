@@ -21,7 +21,8 @@ from kaki.types import TERMINAL, KakiError, Message, ModelResponse, ToolResult, 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
- archived INTEGER NOT NULL DEFAULT 0);
+ archived INTEGER NOT NULL DEFAULT 0,
+ permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK(permission_mode IN ('full_access','ask')));
 CREATE TABLE IF NOT EXISTS turns(
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), request_id TEXT UNIQUE NOT NULL,
  status TEXT NOT NULL, text TEXT NOT NULL, stop_reason TEXT, error TEXT, result_json TEXT,
@@ -105,10 +106,10 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 3:
+            if version > 4:
                 raise KakiError("状态数据库版本比当前Kaki新，请不要降级覆盖")
             # Preserve a SQLite-consistent copy, including WAL data, before adding App metadata.
-            if version in (1, 2):
+            if version in (1, 2, 3):
                 backup = self.path.with_name(self.path.name + f".v{version}-" + uid()[:12] + ".backup")
                 descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 os.close(descriptor)
@@ -118,7 +119,11 @@ class Store:
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
             if "archived" not in columns:
                 self.db.execute("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
-            self.db.execute("PRAGMA user_version=3")
+            if "permission_mode" not in columns:
+                self.db.execute(
+                    "ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK(permission_mode IN ('full_access','ask'))"
+                )
+            self.db.execute("PRAGMA user_version=4")
             self.db.commit()
             os.chmod(self.path, 0o600)
         except sqlite3.DatabaseError as exc:
@@ -144,15 +149,48 @@ class Store:
             (session, turn, kind, dumps(data), now()),
         )
 
-    def _new_session(self, title: str = "新会话") -> str:
+    def _new_session(self, title: str = "新会话", permission_mode: str = "ask") -> str:
         # 显式写会话列，避免以后加列破坏 INSERT 位置；会话不创建任何执行循环。
+        self._validate_permission_mode(permission_mode)
         identity = uid("s_")
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions(id,workspace_id,title,created,updated) VALUES(?,?,?,?,?)",
-                (identity, self.workspace_id, title, now(), now()),
+                "INSERT INTO sessions(id,workspace_id,title,created,updated,permission_mode) VALUES(?,?,?,?,?,?)",
+                (identity, self.workspace_id, title, now(), now(), permission_mode),
+            )
+            self._event(
+                identity,
+                "",
+                "session.permission_changed",
+                {"permission_mode": permission_mode, "source": "creation"},
             )
         return identity
+
+    @staticmethod
+    def _validate_permission_mode(mode):
+        if mode not in ("full_access", "ask"):
+            raise ValueError("授权模式必须为full_access或ask")
+
+    def _set_session_permission(self, session: str, permission_mode: str):
+        self._validate_permission_mode(permission_mode)
+        self._session(session)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(
+                "SELECT 1 FROM turns WHERE session_id=? AND status IN ('queued','running','waiting_user')",
+                (session,),
+            ).fetchone():
+                raise KakiError("任务仍在运行，请结束或停止后再修改授权模式")
+            self.db.execute(
+                "UPDATE sessions SET permission_mode=?,updated=? WHERE id=?",
+                (permission_mode, now(), session),
+            )
+            self._event(
+                session,
+                "",
+                "session.permission_changed",
+                {"permission_mode": permission_mode, "source": "user_change"},
+            )
 
     def _sessions(self, archived: bool = False) -> list[dict]:
         # 项目内按更新时间查询会话，软归档与正常列表分开。
@@ -254,7 +292,17 @@ class Store:
                 "UPDATE sessions SET updated=?,title=CASE WHEN title='新会话' THEN ? ELSE title END WHERE id=?",
                 (now(), text[:50], session),
             )
-            self._event(session, turn, "turn.started", {"request_id": request_id, "message_id": message.id})
+            metadata = self._session(session)
+            self._event(
+                session,
+                turn,
+                "turn.started",
+                {
+                    "request_id": request_id,
+                    "message_id": message.id,
+                    "permission_mode": metadata["permission_mode"],
+                },
+            )
         return turn, message, True
 
     def _messages(self, session: str) -> list[Message]:

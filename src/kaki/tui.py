@@ -142,7 +142,7 @@ class KakiApp(App):
     def header_update(self):
         # 只投影当前工作区、模型和会话；不把完整配置（含 Key）放入 Header。
         self.query_one("#workspace", Static).update(
-            f"工作目录  {self.runtime.workspace.root}\n模型  {self.runtime.config.agents.defaults.model}    会话  {self.runtime.session_id}"
+            f"工作目录  {self.runtime.workspace.root}\n模型  {self.runtime.config.agents.defaults.model}    会话  {self.runtime.session_id}    授权  {'完全授权' if self.runtime.permissions.session_mode == 'full_access' else '按需确认'}"
         )
 
     async def bubble(self, key: str, role: str, text: str):
@@ -369,7 +369,18 @@ class KakiApp(App):
         # 斜杠命令属于 UI/会话管理，不作为用户代码任务再交给模型解释。
         command, _, arg = text.partition(" ")
         if command == "/new":
-            await self.action_new()
+            await self.action_new(arg.strip() or None)
+        elif command == "/permissions":
+            mode = arg.strip()
+            if mode:
+                await self.runtime.set_session_permission(mode)
+                self.header_update()
+            label = "完全授权" if self.runtime.permissions.session_mode == "full_access" else "按需确认"
+            await self.bubble(
+                "permissions-" + str(len(self.bubbles)),
+                "assistant",
+                f"当前会话：{label}。可用 /permissions full_access 或 /permissions ask 切换。",
+            )
         elif command == "/sessions":
             await self.action_sessions()
         elif command == "/resume":
@@ -413,15 +424,15 @@ class KakiApp(App):
             await self.bubble(
                 "help-" + str(len(self.bubbles)),
                 "assistant",
-                "/new 新会话 · /sessions 会话列表 · /resume ID/last 恢复 · /compact 手动整理上下文 · /context 预算诊断 · /memory 项目记忆 · /undo [turn_id] 文件恢复预览 · /quit 退出。\n停止按钮仅停止本轮；Ctrl+C退出整个程序。已发生的文件修改不会自动撤回。",
+                "/new [full_access|ask] 新会话（默认完全授权） · /permissions [full_access|ask] 查看/切换本会话授权 · /sessions 会话列表 · /resume ID/last 恢复 · /compact 手动整理上下文 · /context 预算诊断 · /memory 项目记忆 · /undo [turn_id] 文件恢复预览 · /quit 退出。\n停止按钮仅停止本轮；Ctrl+C退出整个程序。已发生的文件修改不会自动撤回。",
             )
         else:
             raise KakiError("未知命令，使用 /help")
 
-    async def action_new(self):
+    async def action_new(self, permission_mode=None):
         # 创建新会话前遵守当前任务的占用限制，避免历史串到另一会话。
         try:
-            await self.runtime.new_session()
+            await self.runtime.new_session(permission_mode=permission_mode)
             await self.load_history()
             self.header_update()
             self.query_one("#status", Static).update("新会话已就绪")

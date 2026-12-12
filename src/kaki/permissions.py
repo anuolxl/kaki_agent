@@ -155,6 +155,8 @@ class PermissionService:
         self.grants = set()
         # 记录已拒绝指纹，避免同轮对相同动作反复追问。
         self.denials = set()
+        # 从当前会话加载，和每轮清空的临时 grants 分开。
+        self.session_mode = "ask"
 
     def begin(self):
         # 每个 Turn 的临时批准/拒绝清零，不能从旧会话或恢复日志继承授权。
@@ -332,6 +334,16 @@ class PermissionService:
             return "当前用户明确禁止运行测试"
         if operation.capability.startswith("git.") and GLOBAL_NO_WRITE.search(human):
             return "只读任务不允许修改Git状态"
+        denied_actions = {
+            "git.push": r"(?:不(?:要|得|能)?|先别|禁止)\s*(?:推送|push)|(?:do not|don't)\s+push",
+            "git.commit": r"(?:不(?:要|得|能)?|先别|禁止)\s*(?:提交|commit)|(?:do not|don't)\s+commit",
+            "git.stage": r"(?:不(?:要|得|能)?|先别|禁止)\s*(?:暂存|stage|git add)|(?:do not|don't)\s+(?:stage|git add)",
+            "repository.mr_create": r"(?:不(?:要|得|能)?|先别|禁止)\s*(?:创建|发起|提交|提|建)?\s*(?:MR|PR|合并请求)|(?:do not|don't)\s+(?:create|open|submit)\s+(?:a\s+)?(?:MR|PR|merge request)",
+        }
+        if operation.capability in denied_actions and re.search(
+            denied_actions[operation.capability], human, re.I
+        ):
+            return "当前用户明确禁止此操作"
         if operation.capability == "workspace.write":
             # Conservatively honor path-specific prohibitions instead of guessing their scope.
             forbidden = re.findall(r"(?:不(?:要)?(?:修改|改动)|不要动)\s*`?([\w./-]+)", human)
@@ -385,6 +397,9 @@ class PermissionService:
             "external.read",
         }:
             return ToolResult("权限拒绝：read_only配置未开放此能力", failed=True, executed=False, denied=True)
+        if self.session_mode == "full_access":
+            # 会话已授权已启用工具；当前用户禁止项、路径和能力预检仍先执行。
+            return None
         if key in self.grants or self.task_allows(operation, human):
             return None
         if rt.config.permissions.default_decision == "deny":

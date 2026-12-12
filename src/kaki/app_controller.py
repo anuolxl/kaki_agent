@@ -410,12 +410,23 @@ class AppController:
             "seq": self.seq,
         }
 
-    async def new_session(self, workspace, title="新会话"):
+    async def new_session(self, workspace, title="新会话", permission_mode=None):
         # 创建会话供界面浏览；不切换正在执行中的 Runtime。
         e = self.engine(workspace)
-        identity = await e.runtime.store.run("new_session", title[:80] or "新会话")
+        mode = self.config.permissions.new_session_mode if permission_mode is None else permission_mode
+        identity = await e.runtime.store.run("new_session", title[:80] or "新会话", mode)
         self.notify(e, reload=True)
         return identity
+
+    async def set_session_permission(self, workspace, session, mode):
+        e = self.engine(workspace)
+        if e.busy and e.session == session:
+            raise KakiError("请先结束或停止本轮任务再修改授权模式")
+        await e.runtime.store.run("set_session_permission", session, mode)
+        if not e.busy and e.runtime.session_id == session:
+            await e.runtime.load_session_permission()
+        self.notify(e, reload=True)
+        self.publish("projects.changed")
 
     async def rename(self, workspace, session, title):
         # 只修改导航标题，不能改变会话中的原始消息或执行状态。

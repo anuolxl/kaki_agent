@@ -171,6 +171,7 @@ class AppServer:
                 "initial_error": self.initial_error,
                 "version": __version__,
                 "model": self.controller.config.agents.defaults.model,
+                "default_session_permission_mode": self.controller.config.permissions.new_session_mode,
                 "closing": self.closing,
                 "seq": self.controller.seq,
             }
@@ -206,7 +207,7 @@ class AppServer:
         # 新建会话属于导航操作，不直接启动模型或工具。
         data = await request.json()
         identity = await self.controller.new_session(
-            request.match_info["workspace"], data.get("title", "新会话")
+            request.match_info["workspace"], data.get("title", "新会话"), data.get("permission_mode")
         )
         return web.json_response({"session_id": identity})
 
@@ -217,9 +218,14 @@ class AppServer:
         )
 
     async def edit_session(self, request):
-        # 只允许标题/归档两类会话管理字段，禁止任意写数据库字段。
+        # 授权模式独立提交，避免与标题/归档混合修改后产生部分成功。
         data = await request.json()
         workspace, session = request.match_info["workspace"], request.match_info["session"]
+        if "permission_mode" in data:
+            if set(data) != {"permission_mode"}:
+                raise ValueError("请单独提交授权模式修改")
+            await self.controller.set_session_permission(workspace, session, data["permission_mode"])
+            return web.json_response({"ok": True})
         if "title" in data:
             await self.controller.rename(workspace, session, data["title"])
         if "archived" in data:

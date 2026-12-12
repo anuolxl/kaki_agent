@@ -21,6 +21,8 @@ def workspace(tmp_path, monkeypatch):
 def config():
     config = Config()
     config.runtime.checkpoint.policy = "never"
+    # 内核权限回归显式使用按需确认；产品的新会话默认值由独立测试验证。
+    config.permissions.new_session_mode = "ask"
     # Legacy kernel tests exercise orchestration, not the new optional interpretation call.
     config.understanding.enabled = False
     return config

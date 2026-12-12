@@ -64,9 +64,9 @@ v0.3 `understanding.started` 映射preparing，`understanding.completed`及`ques
 | GET | /api/state | 无 | projects/initial/initial_error/version/model/closing/seq |
 | POST | /api/workspaces | path:str | workspace_id/path/session_id；Git规范根，禁止空/超长路径 |
 | GET | W | archived=0/1 | sessions；默认正常，仅1取归档 |
-| POST | W | title可选 | session_id；默认“新会话” |
+| POST | W | title、permission_mode可选 | session_id；默认“新会话”、配置的默认授权模式 |
 | GET | S | 无 | detail |
-| PATCH | S | title 或 archived:bool | ok；标题校验1–80字符，归档必须非活跃 |
+| PATCH | S | title 或 archived:bool；permission_mode需单独提交 | ok；标题校验1–80字符，归档/授权变更必须非活跃 |
 | POST | S/send | text，request_id可选 | 202 accepted；1–100000字符、拒绝竞争和归档；请求ID沿用 Runtime 幂等 |
 | POST | S/stop | 空对象 | ok；只允许当前活跃会话 |
 | POST | S/answer | question_id/text | ok；会话、问题和活跃状态必须匹配 |
@@ -106,3 +106,15 @@ tests/test_app_controller.py 覆盖业务状态/持久化；test_app_server.py �
 `projects[]` 新增 `busy:bool=false`（由当前Engine实际Task计算，未加载项目为false），供界面禁用运行中项目的删除按钮；后端检查仍为最终判定。`Controller.removal_task:Task|null`、`removing_path:str|null` 均只在内存，构造默认null，删除任务finally清空。AppServer删除初始项目后清空初始导航，`GET /api/state.initial` 也过滤已卸载Engine。前端每次重读项目列表时核对当前路径；当前项目被任一窗口删除后清空wid/sid/正文/草稿/输入，回到选择工作区页，其它项目和当前查看的非目标项目保留。断线重连和resync均重读项目列表，前端以projectsSeq（默认-1）过滤较旧的导航响应；迟到的会话响应不得恢复旧视图。
 
 回归落点：`test_app_controller.py` 覆盖历史/文件保留、空列表重启、失效路径、活跃任务拒绝、持久化/关闭失败后重新打开、迟到send、请求取消与退出；`test_app_server.py` 覆盖DELETE认证、参数、WS广播、初始导航清理和历史恢复。App与浏览器模式使用同一UI/API，TUI接口不变。
+
+## v0.6.6 会话授权选择
+
+新建会话按钮及⌘N打开创建弹窗：名称、授权模式（默认“完全授权”）和创建按钮。可选“按需确认”。顶部常驻授权模式标识，来自 `detail.session.permission_mode`；会话菜单可保存新模式，但不能在该会话准备/运行/等待/收尾时更改。其它会话的选择不变；新会话仍按配置默认值创建，不继承刚才会话的按需/完全选择。
+
+- GET `/api/state` 新增 `default_session_permission_mode`，字符串，默认full_access，取配置 `permissions.newSessionMode`。
+- POST `W` 新增可选 `permission_mode:full_access|ask`；省略/null用配置默认值，非法值400；返回原session_id，无消息和工具副作用。
+- GET `S` 的session及GET `W` 的会话行新增 `permission_mode`；Store迁移前的已有会话以ask补齐。
+- PATCH `S` 可单独发送 `{ "permission_mode": "full_access" }` 或ask。成功200；未知值400；活跃会话409。不能混合标题/归档字段，避免权限已改变却因后续字段失败返回错误。
+- `AppController.new_session(workspace,title,permission_mode=None)` 只创建记录；set_session_permission只修改指定会话，Controller占用检查覆盖Turn尚未创建的准备阶段，Store活跃Turn检查覆盖跨进程请求。后台任务在切换/接受Turn时加载权限，不因浏览别的会话而改变正在运行任务的授权。
+
+此字段不进入模型API Key配置，不扩大HTTP鉴权范围。只有通过现有同源Cookie/Bearer入口的用户操作可以修改，模型工具和普通消息中的 `permission_mode` 文本不能改变该字段。数据库兼容、授权顺序与固定前缀见[核心契约](core.md#v066-会话级授权与schema4)。

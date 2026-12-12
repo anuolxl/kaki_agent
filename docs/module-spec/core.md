@@ -1,4 +1,4 @@
-# Kaki 核心契约（当前v0.5）
+# Kaki 核心契约（当前v0.6.6）
 
 此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，每个 Git 工作区最多单活跃 Turn；边界检查不是 OS 沙箱。
 
@@ -26,13 +26,13 @@ Config 接受 camelCase/snake_case；优先级 CLI > 非空 KAKI_ 双下划线�
 | ContextPlan | include_message_ids/archive_refs/drop_message_ids/memory_sections=[]，working_state_injection/notes='' | Curator私有build或确定性策略构造；ID必须存在；不能拆工具组或丢保护组 |
 | AssembledContext | messages/budget/estimated_tokens必填，metadata={} | 最后预算门输出；metadata包含path/validation/included_ids/plan/skills/memory/archive来源 |
 
-新增字段需同步序列化、Store、Provider、窗口估算、UI、恢复与本表。SQLite schema=3：v1/v2 自动迁移前通过 SQLite backup API 生成包含 WAL 的一致备份 `kaki.sqlite3.v<原版本>-<随机ID>.backup`（0600），保留/补齐 sessions.archived，新增 decisions 并提交版本3；拒绝更高版本，不静默重置。升级前退出旧进程；回滚二进制必须同时恢复匹配的数据库备份，不能让旧进程写v3。规范完整原文始终在messages表，窗口选择/摘要和任务理解均为派生数据。
+新增字段需同步序列化、Store、Provider、窗口估算、UI、恢复与本表。SQLite schema=4：v1/v2/v3 自动迁移前通过 SQLite backup API 生成包含 WAL 的一致备份 `kaki.sqlite3.v<原版本>-<随机ID>.backup`（0600），保留/补齐 sessions.archived，补齐decisions与sessions.permission_mode并提交版本4；拒绝更高版本，不静默重置。升级前退出旧进程；回滚二进制必须同时恢复匹配的数据库备份，不能让旧进程写v4。规范完整原文始终在messages表，窗口选择/摘要和任务理解均为派生数据。
 
 ## 持久化表和事务边界
 
 Store.run(operation,*args) 进入唯一ThreadPoolExecutor(1)持有的SQLite连接。WAL、synchronous=FULL、foreign_keys=ON。外部 I/O 不放在事务里。
 
-- sessions(id,workspace_id,title,created,updated,archived)：项目内会话；archived INTEGER NOT NULL DEFAULT 0，0=正常/1=软归档，不删除消息、工具结果或快照。Store._new_session 显式写列；_rename_session 标题去首尾空白、1–80字符、拒绝控制字符；_archive_session 拒绝活跃 Turn。AppController 另拦截尚未创建 Turn 的准备阶段。_sessions/_session_summaries 默认仅正常会话，archived=True 仅归档会话。
+- sessions(id,workspace_id,title,created,updated,archived,permission_mode)：项目内会话；archived INTEGER NOT NULL DEFAULT 0，0=正常/1=软归档，不删除消息、工具结果或快照。Store._new_session 显式写列；_rename_session 标题去首尾空白、1–80字符、拒绝控制字符；_archive_session 拒绝活跃 Turn。AppController 另拦截尚未创建 Turn 的准备阶段。_sessions/_session_summaries 默认仅正常会话，archived=True 仅归档会话。
 - turns(id,session_id,request_id UNIQUE,status,text,stop_reason,error,result_json,before_snapshot,after_snapshot,created,ended)：请求幂等与终态。accept_turn 同事务保存用户Message；相同request_id不同内容拒绝；重复终态请求返回旧结果，不再执行。
 - messages(id,session_id,turn_id,seq UNIQUE per session,role,content,payload,created)：稳定递增ID、原始领域payload。
 - tool_runs(id,turn_id,tool_call_id,name,arguments,state,result_json,started,ended)：commit_model 同事务保存assistant原生项与全部planned；mark_running在执行前提交；commit_tool同事务保存结果与tool消息。已完成结果不会被未完成同批读操作覆盖。
@@ -161,3 +161,21 @@ Public artifact/archive offsets are nonnegative character positions without a pa
 新增 `AppController.remove_workspace(path)` / `DELETE /api/workspaces`，仅移除 `app-workspaces.json` 的导航路径并关闭该项目空闲Runtime，不删除工作树、SQLite、记忆或快照，不修改SQLite schema3。`app-workspaces.json` 保持schema1；合法空`paths`必须读取为空，不能回退扫描workspace元数据。App接口、内存字段、并发准入与失败补偿详见[App删除契约](app.md#v065-删除工作区)。
 
 `Runtime.close` 仍先标记closed并取消任务；在finally中依次尝试关闭Lark、Browser、Provider、Store，即使一个适配器失败也继续释放其余资源，最后抛出首个关闭错误。原始消息与工具事实不删除。App删除失败时保留导航入口，但关闭过的Runtime必须丢弃，由下一次打开重建；不能重用已shutdown的Store线程。无配置字段、领域消息字段或模型协议变更。
+
+## v0.6.6 会话级授权与schema4
+
+**当前版本以本节为准：SQLite为schema4；新会话默认完全授权，已有会话迁移后保持按需确认。**
+
+`sessions.permission_mode:TEXT NOT NULL` 的合法值为 `full_access` / `ask`，SQL默认 `ask` 用于已有数据兼容；`Config.permissions.new_session_mode`（JSON别名 `newSessionMode`）默认 `full_access`，由Runtime与App创建会话时显式传入。字段属于Session，不属于Turn，也不从模型意图、工具参数、网页、Skill或历史摘要推断。Store._new_session构造，_set_session_permission修改，_session/_sessions/_session_summaries返回；创建和修改均写 `session.permission_changed` 事件，source=creation/user_change。无凭据进入该事件。
+
+`Store._open` 先为schema1/2/3生成0600的一致SQLite备份，保留WAL里的已提交事实；缺失的授权列以ask补齐，最后提交user_version=4。不清空会话、消息、工具、decisions或快照；已有授权列保留原值，未知更高版本仍拒绝。旧版本程序不能直接写schema4，回滚时应恢复对应 `.v3-*.backup`（或实际旧版本备份）。
+
+`PermissionService.session_mode` 默认ask，每次初始化/新建/切换会话以及接受新Turn后由 `Runtime.load_session_permission` 从Store载入，并同步 `ContextEngine.session_permission_mode`。begin仍仅清空临时grants/denials，不清空持久会话选择。工具仍先经过Schema、已注册能力、规范路径/文件hash/分支/命令profile预检、当前用户禁止项和read_only配置上限；full_access随后直接通过授权门，不建立approval Decision，包含已启用的process/remote-write/push/MR/browser交互。ask沿用原按任务/once/turn批准逻辑。不存在或未启用的工具不会因此自动开放。
+
+`Runtime.new_session(title='新会话',permission_mode=None)` 省略时用配置默认值；`Runtime.set_session_permission(mode)` 仅在无活跃Task时允许。Store修改以BEGIN IMMEDIATE串行检查活跃Turn并更新字段，跨进程也不能在running/waiting_user时改模式；接受Turn的事务在turn.started事件冻结当前permission_mode供审计。当前Turn使用该会话设置，恢复不会把临时once批准升级成会话授权。
+
+固定developer提示同时说明两种模式，不含当前选值；具体 `permission_mode` 放进当前用户消息前锚定的Session authorization动态块，并按原prompt_context机制持久化/重放。跨会话、跨轮次的授权选择不要求重写稳定前缀，不从旧消息中的字符串反向生成授权。
+
+`kaki_ask_user` 和Understanding澄清仍处理缺少的任务信息；完全授权不自动猜答案。当前用户“只回答/不要修改/不要测试”等明确禁止项优先于会话默认权限。
+
+回归：`tests/test_session_permissions.py` 覆盖默认值/别名、跨Turn与重启、会话隔离、外部能力不弹approval、原文伪造模式无效、明确限制/read_only、v3备份与迁移、活跃修改拒绝、HTTP字段、固定前缀和真实Textual事件交互；既有ask策略回归显式配置new_session_mode=ask。

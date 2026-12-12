@@ -3,3 +3,6 @@
 
 /* 删除仅影响导航；独立按钮避免点击删除时同时打开失效工作区。 */
 .project-item{display:flex;align-items:center;gap:2px}.project-item .project-row{min-width:0;flex:1}.project-remove{flex-shrink:0;border:0;background:transparent;color:#9b958d;font-size:19px;padding:4px 8px;line-height:24px;border-radius:6px}.project-remove:hover:not(:disabled){color:#b24335;background:#f6e6e1}.project-remove:disabled{opacity:.35}.remove-project-path{overflow-wrap:anywhere;white-space:pre-wrap;color:#6f685f;font-size:12px;background:#f6f5f3;border-radius:7px;padding:10px 12px}.danger-button{background:#b84b3c;color:#fff;border-color:#b84b3c}.danger-button:hover{background:#a44235}
+
+/* 授权模式沿用现有对话框输入样式，创建时默认完全授权。 */
+dialog select{font:inherit;display:block;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;margin:8px 0 14px}dialog label{display:block;margin-top:12px}#save-session-permission{margin-top:4px}

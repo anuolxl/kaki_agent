@@ -154,7 +154,10 @@ class Runtime:
                 finally:
                     self.lease.release()
         else:
-            self.session_id = await self.store.run("new_session")
+            self.session_id = await self.store.run(
+                "new_session", "新会话", self.config.permissions.new_session_mode
+            )
+        await self.load_session_permission()
         self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
         if connect_browser:
             await self.ensure_browser()
@@ -202,11 +205,13 @@ class Runtime:
             self.lark_warning = safe_error(exc)
             await self.emit("runtime.warning", data={"text": "飞书MCP未连接：" + self.lark_warning})
 
-    async def new_session(self, title="新会话"):
+    async def new_session(self, title="新会话", permission_mode=None):
         # 新会话改变后续任务的历史作用域；活跃 Turn 结束前不能切走执行对象。
         if self.active and not self.active.done():
             raise KakiError("请先取消当前任务")
-        self.session_id = await self.store.run("new_session", title)
+        mode = self.config.permissions.new_session_mode if permission_mode is None else permission_mode
+        self.session_id = await self.store.run("new_session", title, mode)
+        await self.load_session_permission()
         self.recovery_plan = {}
         return self.session_id
 
@@ -224,11 +229,23 @@ class Runtime:
         self.lease.acquire()
         try:
             self.session_id = matches[0]["id"]
+            await self.load_session_permission()
             self.recovery_plan = await self.recovery.reconcile(self.session_id)
             self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
         finally:
             self.lease.release()
         return self.session_id
+
+    async def load_session_permission(self):
+        metadata = await self.store.run("session", self.session_id)
+        self.permissions.session_mode = metadata["permission_mode"]
+        self.context.session_permission_mode = metadata["permission_mode"]
+
+    async def set_session_permission(self, mode):
+        if self.active and not self.active.done():
+            raise KakiError("请先结束或停止当前任务")
+        await self.store.run("set_session_permission", self.session_id, mode)
+        await self.load_session_permission()
 
     async def check_session_model(self, session: str):
         # 原生 reasoning 与模型相关；禁止把旧会话静默切到另一个主模型重放。
@@ -304,6 +321,7 @@ class Runtime:
                 return TurnResult(**data)
             turn = accepted
             self.active_turn = turn
+            await self.load_session_permission()
             await self.emit(
                 "turn.started", turn, {"session_id": self.session_id, "message_id": user.id, "text": text}
             )

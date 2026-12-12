@@ -2,7 +2,9 @@
 
 Python 3.12 本地编码 Agent。默认打开简易桌面 App：工作区与会话侧栏、多轮对话、流式 Markdown、明确的运行/收尾/完成/停止/失败状态。通过 Right Code 的 OpenAI Responses 兼容接口调用模型；保留文件与 Shell 工具、Playwright MCP、本地 Skills、会话持久化、上下文规划/归档、项目记忆和独立 Git 快照。Textual TUI 仍可显式启动。
 
-v0.3 增加独立、可切换策略的意图识别与 Query 改写（默认 hybrid、共享最多一次额外模型尝试、10秒超时回退），以及两种界面共用的任务权限检查与澄清/授权交互。详细流程、源码、配置、验证和边界见 [任务理解与权限指南](docs/understanding-guide.md)及[模块契约](docs/module-spec/understanding.md)。升级前退出旧 App/TUI；数据库自动备份后迁移至 schema3。
+v0.6.6 增加会话级授权：创建会话时可选“完全授权 / 按需确认”，默认完全授权，后续多轮和重启沿用本会话选择；现有会话可在右上角菜单切换。工作区右侧“×”可移除失效/闲置项目，保留代码和会话数据。升级前退出旧App/TUI；SQLite自动备份后升级到schema4，旧会话保留按需确认。详见[App操作指南](docs/app-guide.md)。
+
+v0.3 增加独立、可切换策略的意图识别与 Query 改写（默认 hybrid、共享最多一次额外模型尝试、10秒超时回退），以及两种界面共用的任务权限检查与澄清/授权交互。详细流程、源码、配置、验证和边界见 [任务理解与权限指南](docs/understanding-guide.md)及[模块契约](docs/module-spec/understanding.md)。当前升级按上方v0.6.6说明执行，数据库自动备份后迁移至schema4。
 
 v0.4.4 提供类型化 Git/草稿 MR、受信命令 profiles、Skill 能力检查与可选 Devbox 隔离编译 Skill。主循环、模型和状态仍在本机，远端仅执行指定源码提交的构建/测试任务。契约见 [开发能力](docs/module-spec/development.md)与[Devbox 编译](docs/module-spec/devbox.md)。
 
@@ -85,7 +87,8 @@ kaki-agent -C /path/to/repo run -m '介绍你自己，不修改文件'
 | 命令 | 功能 |
 |---|---|
 | `/help` | 命令说明 |
-| `/new` | 同项目新会话 |
+| `/new [full_access\|ask]` | 同项目新会话，默认完全授权 |
+| `/permissions [full_access\|ask]` | 查看或切换本会话授权 |
 | `/sessions`、`/resume ID` | 列表、恢复会话 |
 | `/compact` | 使用私有 Curator 整理窗口，失败有确定性回退 |
 | `/context` | 当前/上次窗口的 Token 预算、选择与归档诊断 |

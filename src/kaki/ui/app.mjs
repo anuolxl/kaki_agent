@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id);
 // connected/socket/retry 管传输，closed/closing 管退出；断线只会产生 unknown。
 // sending 仅防本地连点；refreshAgain/refreshTask 合并刷新并拒绝跨视图迟到响应。
 const state = {wid:null, sid:null, path:null, detail:null, sessions:[], projects:[], connected:false, closed:false, closing:false,
-  archived:false, sending:false, refreshAgain:false, refreshTask:null, socket:null, retry:null, removeTarget:null, removing:false, projectsSeq:-1};
+  archived:false, sending:false, refreshAgain:false, refreshTask:null, socket:null, retry:null, removeTarget:null, removing:false, projectsSeq:-1, defaultSessionPermission:'full_access'};
 const el = (tag, cls, text) => {const node=document.createElement(tag); if(cls)node.className=cls; if(text!==undefined)node.textContent=text; return node;};
 
 // 同源 HTTP 包装；这里的 Cookie 属于本机 UI，不接触模型 API Key。
@@ -25,10 +25,11 @@ function timeLabel(value){return value?new Date(value).toLocaleTimeString('zh-CN
 
 // 读取导航与模型显示信息，项目列表不表示所有 Engine 已初始化。
 async function loadProjects(){
-  const info=await api('/api/state');if(info.seq<state.projectsSeq)return info;state.projectsSeq=info.seq;state.projects=info.projects;$('model').textContent=info.model.replace(/^openai\//,'');
+  const info=await api('/api/state');if(info.seq<state.projectsSeq)return info;state.projectsSeq=info.seq;state.projects=info.projects;state.defaultSessionPermission=info.default_session_permission_mode||'full_access';$('model').textContent=info.model.replace(/^openai\//,'');
   // 其他窗口也可能移除当前项目；清空视图，不能继续用失效的 wid/sid 发送请求。
   if(state.path&&!state.projects.some(project=>project.path===state.path)){
     state.wid=state.sid=state.path=state.detail=null;state.sessions=[];state.archived=false;
+    $('new-session-dialog').close();$('session-dialog').close();
     $('prompt').value='';$('project-title').textContent='Kaki';$('project-title').title='';$('session-title').textContent='新会话';
     clearError();renderSessions();renderTranscript();updateStatus();
   }
@@ -174,6 +175,8 @@ function updateStatus(){
   $('send').textContent=status.question?'↵':'↑';$('send').ariaLabel=status.question?'回答问题':'发送任务';
   $('stop-task').hidden=!status.canStop;$('stop-task').disabled=state.sending;
   $('session-menu').disabled=!state.sid;$('new-chat').disabled=!state.wid||!state.connected||state.closed;
+  $('permission-mode').hidden=!state.detail;
+  $('permission-mode').textContent=state.detail?.session.permission_mode==='full_access'?'完全授权':'按需确认';
   $('jump-running').hidden=!status.otherRunning;
   $('composer-hint').textContent=status.question?'回答当前问题 · Enter 发送':status.otherRunning?'同一仓库的另一会话正在运行':status.busy?'任务仍在执行；需要结束时点“停止本轮”':'Enter 发送 · Shift+Enter 换行';
   $('connection').className=state.connected&&!state.closed?'':'offline';
@@ -208,8 +211,18 @@ async function stopTask(){
 // 新建导航会话，不直接创建新模型循环；真正发任务时才切执行会话。
 async function newSession(){
   if(!state.wid){$('project-dialog').showModal();return;}
-  const result=await api(`/api/workspaces/${state.wid}/sessions`,{method:'POST',body:{}});
-  state.archived=false;await loadSessions();await selectSession(result.session_id);$('prompt').focus();
+  $('new-session-name').value='新会话';$('new-session-permission').value=state.defaultSessionPermission;
+  $('new-session-error').textContent='';$('new-session-dialog').showModal();$('new-session-name').focus();
+}
+async function createSession(){
+  const workspace=state.wid;if(!workspace)return;
+  $('new-session-create').disabled=true;
+  try{
+    const result=await api(`/api/workspaces/${workspace}/sessions`,{method:'POST',body:{title:$('new-session-name').value,permission_mode:$('new-session-permission').value}});
+    $('new-session-dialog').close();if(workspace!==state.wid)return;
+    state.archived=false;await loadSessions();await selectSession(result.session_id);$('prompt').focus();
+  }catch(error){$('new-session-error').textContent=error.message;}
+  finally{$('new-session-create').disabled=false;}
 }
 // 退出要请求后台 shutdown，仅关闭浏览器标签不会执行这个资源清理流程。
 async function quitApp(){
@@ -254,13 +267,16 @@ $('remove-project-dialog').oncancel=event=>{if(state.removing)event.preventDefau
 $('remove-project-form').onsubmit=event=>{event.preventDefault();removeWorkspace().catch(showError);};
 $('project-form').onsubmit=async event=>{event.preventDefault();try{await openWorkspace($('project-path').value);}catch(error){$('project-error').textContent=error.message;}};
 $('new-chat').onclick=()=>newSession().catch(showError);
+$('new-session-cancel').onclick=()=>$('new-session-dialog').close();
+$('new-session-form').onsubmit=event=>{event.preventDefault();createSession().catch(showError);};
 $('composer').onsubmit=event=>{event.preventDefault();sendText($('prompt').value).catch(showError);};
 $('stop-task').onclick=()=>stopTask().catch(showError);
 $('quit-app').onclick=()=>quitApp().catch(showError);
 $('prompt').onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();sendText(event.target.value).catch(showError);}};
 $('jump-running').onclick=()=>selectSession(state.detail.live.session_id).catch(showError);
 $('archive-toggle').onclick=async()=>{state.archived=!state.archived;await loadSessions();};
-$('session-menu').onclick=()=>{if(!state.detail)return;$('rename-title').value=state.detail.session.title;$('archive-session').textContent=state.detail.session.archived?'恢复会话':'归档会话';$('session-dialog').showModal();};
+$('session-menu').onclick=()=>{if(!state.detail)return;$('rename-title').value=state.detail.session.title;$('session-permission').value=state.detail.session.permission_mode||'ask';$('save-session-permission').disabled=!!state.detail.live?.busy&&state.detail.live.session_id===state.sid;$('session-error').textContent='';$('archive-session').textContent=state.detail.session.archived?'恢复会话':'归档会话';$('session-dialog').showModal();};
+$('save-session-permission').onclick=async()=>{try{await api(route(),{method:'PATCH',body:{permission_mode:$('session-permission').value}});$('session-dialog').close();await refresh();}catch(error){$('session-error').textContent=error.message;}};
 $('session-cancel').onclick=()=>$('session-dialog').close();
 $('rename-form').onsubmit=async event=>{event.preventDefault();try{await api(route(),{method:'PATCH',body:{title:$('rename-title').value}});$('session-dialog').close();await refresh();}catch(error){showError(error);}};
 $('archive-session').onclick=async()=>{try{await api(route(),{method:'PATCH',body:{archived:!state.detail.session.archived}});$('session-dialog').close();await loadSessions();await refresh();}catch(error){showError(error);}};

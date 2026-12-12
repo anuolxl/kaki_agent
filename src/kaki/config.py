@@ -261,6 +261,7 @@ class McpPermissions(Options):
 class PermissionOptions(Options):
     # 配置是能力上限，真实当前用户任务与明确批准决定具体可执行范围。
     mode: Literal["task_scoped", "read_only", "ask"] = "task_scoped"
+    new_session_mode: Literal["full_access", "ask"] = "full_access"
     default_decision: Literal["ask", "deny"] = "ask"
     grant_scopes: list[Literal["once", "turn"]] = Field(default_factory=lambda: ["once", "turn"])
     shell: ShellPermissions = Field(default_factory=ShellPermissions)

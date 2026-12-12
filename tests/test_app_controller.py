@@ -378,7 +378,7 @@ async def test_v1_database_migration_preserves_facts_and_backup(workspace):
     finally:
         await store.close()
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
     backup = next(workspace.state.glob("old.sqlite3.v1-*.backup"))
     with sqlite3.connect(backup) as db:
         assert db.execute("SELECT title FROM sessions").fetchone()[0] == "历史对话"
