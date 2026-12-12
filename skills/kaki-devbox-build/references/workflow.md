@@ -63,3 +63,9 @@ Media native构建还需要build.sh声明的ONNX与白板SDK。用devbox-build -
 prepare校验本地refs/heads/<branch>等于完整SHA，再生成并校验bundle；无需先推送，未提交文件不会传输。Git SSH认证缺失仅阻塞push/MR，不自动阻塞已有源码的隔离编译。相同task的owner/HEAD/产物校验仍执行，不能冒充远端已验证。
 
 Media构建需要同一task下的SDK源码和对应sdk-build产物。若capabilities提供devbox-sdk-prepare-<sha12>，先核对它的锁定版本与当前go.mod一致，再用该profile仅传--task准备SDK；固定源码镜像是管理员从本地SDK仓按锁定SHA创建的独立副本，不能修改SDK源码或改用其它版本。随后用原devbox-build的sdk-build模式并查同job终态，再准备Media精确提交，依序media-deps/media-build/media-test。缺少SDKprofile或依赖物料时给出实际缺口，不能仅因未push就宣告不能编译。
+
+
+Media会话使用锁定SDK镜像时，`setup_locked_sdk_source.py`现在会在已有授权dependencies基础profile的前提下，同时生成`devbox-sdk-dependencies-<锁定SHA前12位>`。发生SDK Git依赖认证失败时优先调用与当前SDK完整SHA匹配的该profile（只传`--task`）；通用`devbox-dependencies`要求在SDK工作区，不能从Media cwd执行，也不能借旧SDK的固定profile。更新配置后重启空闲App/TUI载入，再恢复原会话、查询旧失败job并用新job重试；用户在问题里回复“继续”不会安装能力。
+
+
+BPT传递依赖以远端实际父BUILD为准：依赖准备先查询受信dependency-plan，rapidjson声明的sonic-cpp只在已知1.0.0/1.1.0白名单内选择，并记录路径、内容SHA和ref；未知或含糊声明拒绝。不同ref用不同本地缓存，远端镜像继续按commit寻址；不修改父包。旧默认1.1.0仅用于父包尚未安装时的准备，真正构建成功前必须匹配已安装声明。旧失败job保留，补齐物料后用新job重试。

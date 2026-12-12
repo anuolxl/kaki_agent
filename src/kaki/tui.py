@@ -250,6 +250,11 @@ class KakiApp(App):
                 elif event.type == "turn.finalizing":
                     self.query_one("#status", Static).update("迭代预算耗尽，正在总结已有结果…")
                 elif event.type == "turn.finished":
+                    # SQL terminal notification precedes the Runtime Task's finally/lease release.
+                    active = self.runtime.active
+                    if active and self.runtime.active_turn == event.turn_id and not active.done():
+                        self.phase("running", "正在收尾，请稍候…")
+                        await asyncio.shield(active)
                     await self.flush_tokens()
                     self.last_result = d
                     u = d.get("usage", {})
@@ -346,6 +351,8 @@ class KakiApp(App):
             if text.startswith("/") and text != "/compact":
                 await self.command(text)
                 return
+            if self.runtime.active and not self.turn_done.is_set():
+                raise KakiError("本轮尚未完成收尾，请等待后再发送")
             self.turn_done.clear()
             self.last_result = None
             task = self.runtime.submit(text)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import re
 import subprocess
@@ -102,6 +103,32 @@ def install(args):
     if name in commands and commands[name] != profile:
         raise ValueError("Profile name already has different configuration; review before replacing it")
     commands[name] = copy.deepcopy(profile)
+    dependency_name = None
+    dependency_base = options.tools.commands.get("devbox-dependencies")
+    if dependency_base is not None:
+        if dependency_base.capability != "external.write":
+            raise ValueError("SDK dependency preparation requires the existing authorized write profile")
+        dependency_name = "devbox-sdk-dependencies-" + commit[:12]
+        dependency_profile = dependency_base.model_dump(mode="json", by_alias=True)
+        dependency_profile.update(
+            description=f"为锁定SDK {commit}的BUILD声明准备Devbox固定Git依赖；固定镜像cwd，唯一参数task，不传凭据、不修改SDK",
+            cwd=str(mirror),
+            allowArguments=True,
+            allowedFlags=["--task"],
+            pathFlags=[],
+            writeFlags=[],
+        )
+        # Bind the SDK declaration, not the active Media workspace or an older SDK mirror.
+        dependency_profile["files"] = {
+            **dependency_base.files,
+            str(mirror / "BUILD"): hashlib.sha256((mirror / "BUILD").read_bytes()).hexdigest(),
+            str(marker): hashlib.sha256(marker.read_bytes()).hexdigest(),
+        }
+        if dependency_name in commands and commands[dependency_name] != dependency_profile:
+            raise ValueError(
+                "Dependency profile already has different configuration; review before replacing it"
+            )
+        commands[dependency_name] = dependency_profile
     backup = config_path.with_name("config.before-locked-sdk-" + str(time.time_ns()) + ".json")
     backup.write_bytes(config_path.read_bytes())
     backup.chmod(0o600)
@@ -111,6 +138,7 @@ def install(args):
     temp.replace(config_path)
     return {
         "profile": name,
+        "dependency_profile": dependency_name,
         "sdk_commit": commit,
         "locked_version": version,
         "mirror": str(mirror),

@@ -170,3 +170,40 @@ def test_export_preserves_cjk_terminal_cells():
     node = next(ET.fromstring(terminal_svg(source)).iter("{http://www.w3.org/2000/svg}text"))
     assert node.text == "中文ab"
     assert float(node.attrib["textLength"]) == pytest.approx(73.2)
+
+
+@pytest.mark.asyncio
+async def test_tui_terminal_notification_waits_for_actual_runtime_task(workspace, config, monkeypatch):
+    model = ScriptedProvider(ModelResponse(text="第一轮结束"), ModelResponse(text="第二轮结束"))
+    rt = Runtime(workspace, config, provider=model)
+    notified, release = asyncio.Event(), asyncio.Event()
+    original = rt.emit
+    held = False
+
+    async def delayed_terminal(kind, turn="", data=None):
+        nonlocal held
+        await original(kind, turn, data)
+        if kind == "turn.finished" and not held:
+            held = True
+            notified.set()
+            await release.wait()
+
+    monkeypatch.setattr(rt, "emit", delayed_terminal)
+    ui = KakiApp(rt)
+    async with ui.run_test(size=(120, 40)) as pilot:
+        await asyncio.wait_for(ui.ready_event.wait(), 10)
+        await ui.submit_text("第一轮")
+        try:
+            await asyncio.wait_for(notified.wait(), 10)
+            await pilot.pause()
+            assert not ui.turn_done.is_set()
+            assert ui.query_one("#send").disabled
+            await ui.submit_text("不能抢先发送的第二轮")
+            assert len(model.calls) == 1
+        finally:
+            release.set()
+        await ui.wait_for_turn(10)
+        assert rt.active.done() and ui.last_result["status"] == "completed"
+        await ui.submit_text("第二轮")
+        await ui.wait_for_turn(10)
+        assert len(model.calls) == 2 and ui.last_result["text"] == "第二轮结束"
