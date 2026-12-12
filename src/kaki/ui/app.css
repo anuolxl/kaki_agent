@@ -6,3 +6,5 @@
 
 /* 授权模式沿用现有对话框输入样式，创建时默认完全授权。 */
 dialog select{font:inherit;display:block;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;margin:8px 0 14px}dialog label{display:block;margin-top:12px}#save-session-permission{margin-top:4px}
+
+.execution-location{padding:8px 31px;border-bottom:1px solid var(--line);font-size:11px;color:#817a71;overflow-wrap:anywhere;background:#fafaf9}

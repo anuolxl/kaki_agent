@@ -1,4 +1,6 @@
-# 15 任务理解、Query改写与执行权限（Kaki v0.3）
+# 15 任务理解、Query改写与执行权限（历史源码讲解＋v0.7现状）
+
+> v0.7现状：意图与改写已拆成独立LLM请求，默认各3次，计数不共享；并行、重试和取消分别处理。下文v0.3固定源码节选保留学习用途，涉及联合一次调用的历史描述不再代表当前实现。当前字段、Schema、迁移与调度以[理解契约](module-spec/understanding.md)和[会话隔离契约](module-spec/session-isolation.md)为准。
 
 延伸阅读：[第16章：Codex、Claude Code与Kaki的实现对比](intent-comparison.md)，说明主循环内理解与显式前处理的区别、搜索参数如何产生、各自的优势与证据边界。
 

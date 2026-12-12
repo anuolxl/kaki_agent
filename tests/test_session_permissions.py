@@ -153,7 +153,7 @@ async def test_v3_migration_backs_up_and_does_not_escalate_existing_sessions(wor
         with sqlite3.connect(backups[0]) as db:
             assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         with sqlite3.connect(path) as db:
-            assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         with pytest.raises(KakiError, match="任务仍在运行"):
             await upgraded.run("set_session_permission", sid, "full_access")
         await upgraded.run("recover", sid)

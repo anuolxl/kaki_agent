@@ -21,10 +21,13 @@ def workspace(tmp_path, monkeypatch):
 def config():
     config = Config()
     config.runtime.checkpoint.policy = "never"
+    # 原有内核单元测试验证共享目录语义；隔离/并发场景显式使用产品默认worktree。
+    config.runtime.session_isolation = "shared"
     # 内核权限回归显式使用按需确认；产品的新会话默认值由独立测试验证。
     config.permissions.new_session_mode = "ask"
     # Legacy kernel tests exercise orchestration, not the new optional interpretation call.
     config.understanding.enabled = False
+    config.understanding.llm.max_attempts = 1
     return config
 
 

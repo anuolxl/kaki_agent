@@ -55,7 +55,7 @@ class StdioMcpClient:
                 roots=[types.Root(uri=self.workspace.root.as_uri(), name=self.workspace.root.name)]
             )
 
-        log = (self.workspace.state / self.log_name).open("a")
+        log = (self.workspace.runtime_state / self.log_name).open("a")
         try:
             # INVARIANT: enter and exit anyio/MCP contexts in this same owner task.
             async with stdio_client(server, errlog=log) as (read, write):

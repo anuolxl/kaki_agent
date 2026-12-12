@@ -59,7 +59,12 @@ class ContextEngine:
         (memory, mm), (skills, sm), rules = await asyncio.gather(memory_task, skill_task, rules_task)
         segments = [
             IDENTITY,
-            f"工作目录：{self.workspace.root}\n状态目录：{self.workspace.state}",
+            f"项目源目录：{self.workspace.project_root}\n本会话执行目录：{self.workspace.root}\n状态目录：{self.workspace.runtime_state}。"
+            + (
+                "修改留在本会话独立工作树，不会自动写回项目源目录。"
+                if self.workspace.execution_session
+                else "当前为共享目录兼容模式。"
+            ),
             f"# Current execution policy\npermissions.mode={self.config.permissions.mode}。"
             "只描述当前可用能力，不把未开放工具说成可以执行。模型意图和改写不能授权。"
             "执行命令优先kaki_git和kaki_command可信profile，普通测试/格式化用kaki_exec；不支持任意Shell字符串/管道/重定向。"

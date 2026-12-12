@@ -39,8 +39,10 @@ class Checkpoint:
     def __init__(self, workspace: Workspace, store, config: Config):
         self.workspace, self.store, self.config = workspace, store, config
         # 路径必须位于当前项目 state；所有影子 Git 命令都显式使用它。
-        self.git_dir = (workspace.state / config.runtime.checkpoint.shadow_dir).resolve()
-        if self.git_dir == workspace.state or not self.git_dir.is_relative_to(workspace.state):
+        self.git_dir = (workspace.runtime_state / config.runtime.checkpoint.shadow_dir).resolve()
+        if self.git_dir == workspace.runtime_state or not self.git_dir.is_relative_to(
+            workspace.runtime_state
+        ):
             raise KakiError("shadowDir必须在当前项目状态目录内")
         self.ready = False
         # 仅用于定期触发影子仓 gc，不代表业务 Git 提交次数。
@@ -182,6 +184,10 @@ class Checkpoint:
         )
         if not before or not after:
             raise KakiError("该任务没有完整before/after快照，不能安全自动恢复")
+        for snapshot in (before, after):
+            root = snapshot["metadata"].get("root")
+            if root and root != str(self.workspace.root):
+                raise KakiError("快照属于其它执行目录，不能跨会话恢复；请在快照原目录中核对")
         a = await self.tree(before["commit_id"])
         b = await self.tree(after["commit_id"])
         paths = []

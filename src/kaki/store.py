@@ -22,7 +22,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
  archived INTEGER NOT NULL DEFAULT 0,
- permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK(permission_mode IN ('full_access','ask')));
+ permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK(permission_mode IN ('full_access','ask')),
+ execution_json TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS turns(
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), request_id TEXT UNIQUE NOT NULL,
  status TEXT NOT NULL, text TEXT NOT NULL, stop_reason TEXT, error TEXT, result_json TEXT,
@@ -106,10 +107,10 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 4:
+            if version > 5:
                 raise KakiError("状态数据库版本比当前Kaki新，请不要降级覆盖")
             # Preserve a SQLite-consistent copy, including WAL data, before adding App metadata.
-            if version in (1, 2, 3):
+            if version in (1, 2, 3, 4):
                 backup = self.path.with_name(self.path.name + f".v{version}-" + uid()[:12] + ".backup")
                 descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 os.close(descriptor)
@@ -123,7 +124,9 @@ class Store:
                 self.db.execute(
                     "ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask' CHECK(permission_mode IN ('full_access','ask'))"
                 )
-            self.db.execute("PRAGMA user_version=4")
+            if "execution_json" not in columns:
+                self.db.execute("ALTER TABLE sessions ADD COLUMN execution_json TEXT NOT NULL DEFAULT '{}'")
+            self.db.execute("PRAGMA user_version=5")
             self.db.commit()
             os.chmod(self.path, 0o600)
         except sqlite3.DatabaseError as exc:
@@ -170,6 +173,12 @@ class Store:
     def _validate_permission_mode(mode):
         if mode not in ("full_access", "ask"):
             raise ValueError("授权模式必须为full_access或ask")
+
+    def _set_session_execution(self, session: str, value: dict):
+        self._session(session)
+        with self.db:
+            self.db.execute("UPDATE sessions SET execution_json=? WHERE id=?", (dumps(value), session))
+            self._event(session, "", "session.execution", value)
 
     def _set_session_permission(self, session: str, permission_mode: str):
         self._validate_permission_mode(permission_mode)
@@ -270,19 +279,36 @@ class Store:
         return message
 
     def _accept_turn(
-        self, session: str, text: str, request_id: str | None = None
+        self, session: str, text: str, request_id: str | None = None, *, execution_root: str | None = None
     ) -> tuple[str, Message, bool]:
-        # 同一事务完成请求幂等与用户消息接收；重复 ID 不会再跑一次副作用。
-        self._session(session)
         request_id = request_id or uid("r_")
-        previous = self.db.execute("SELECT * FROM turns WHERE request_id=?", (request_id,)).fetchone()
-        if previous:
-            if previous["text"] != text or previous["session_id"] != session:
-                raise KakiError("同一request_id不能提交不同任务")
-            msg = next(m for m in self._messages(session) if m.turn_id == previous["id"] and m.role == "user")
-            return previous["id"], msg, False
-        turn = uid("t_")
+        # 归档/执行根/活跃状态与接单在同一短事务里检查，防止异步导航校验后的状态竞争。
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            metadata = self._session(session)
+            previous = self.db.execute("SELECT * FROM turns WHERE request_id=?", (request_id,)).fetchone()
+            if previous:
+                if previous["text"] != text or previous["session_id"] != session:
+                    raise KakiError("同一request_id不能提交不同任务")
+                message = next(
+                    m for m in self._messages(session) if m.turn_id == previous["id"] and m.role == "user"
+                )
+                return previous["id"], message, False
+            if metadata["archived"]:
+                raise KakiError("请先恢复已归档会话")
+            if self.db.execute(
+                "SELECT 1 FROM turns WHERE session_id=? AND status IN ('queued','running','waiting_user')",
+                (session,),
+            ).fetchone():
+                raise KakiError("该会话已有未结束任务，请等待或恢复后再发送")
+            execution = json.loads(metadata["execution_json"])
+            if (
+                execution_root
+                and execution.get("status") == "ready"
+                and execution.get("path") != execution_root
+            ):
+                raise KakiError("会话执行目录已改变，请重新准备后再发送")
+            turn = uid("t_")
             self.db.execute(
                 "INSERT INTO turns(id,session_id,request_id,status,text,created) VALUES(?,?,?,?,?,?)",
                 (turn, session, request_id, "running", text, now()),
@@ -292,7 +318,6 @@ class Store:
                 "UPDATE sessions SET updated=?,title=CASE WHEN title='新会话' THEN ? ELSE title END WHERE id=?",
                 (now(), text[:50], session),
             )
-            metadata = self._session(session)
             self._event(
                 session,
                 turn,
@@ -301,6 +326,7 @@ class Store:
                     "request_id": request_id,
                     "message_id": message.id,
                     "permission_mode": metadata["permission_mode"],
+                    "execution_root": execution_root,
                 },
             )
         return turn, message, True

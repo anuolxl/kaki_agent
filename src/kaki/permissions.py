@@ -191,6 +191,14 @@ class PermissionService:
                     file_state = "missing"
         elif name == "kaki_exec":
             argv, capability = structured_command(args["command"])
+            if rt.workspace.source_root and (capability != "workspace.read" or argv[0] == "git"):
+                source = str(rt.workspace.source_root)
+                argv = tuple(
+                    str(rt.workspace.root) + value[len(source) :]
+                    if value == source or value.startswith(source + "/")
+                    else value
+                    for value in argv
+                )
             resource = str(rt.workspace.path(args.get("working_dir", ".")))
             if not rt.workspace.path(resource).is_dir():
                 raise KakiError("working_dir必须是目录")

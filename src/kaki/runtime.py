@@ -21,6 +21,7 @@ from kaki.loop import AgentLoop, verification_evidence, verification_status
 from kaki.permissions import PermissionService
 from kaki.provider import RightCodeProvider
 from kaki.recovery import Recovery
+from kaki.session_workspace import SessionWorkspaces
 from kaki.store import Store
 from kaki.tools import Tool, ToolRegistry, integer, string
 from kaki.types import Event, InteractionRequired, KakiError, ToolCall, ToolResult, TurnResult
@@ -36,6 +37,7 @@ class Runtime:
         self.interactive = interactive
         # SQLite 事实存储归本 Runtime 所有，连接在它自己的唯一 worker 线程中使用。
         self.store = Store(workspace.state / "kaki.sqlite3", workspace.id)
+        self.session_workspaces = SessionWorkspaces(workspace, self.store, config)
         self.provider = provider
         self.browser = BrowserMcp(workspace, config)
         self.lark = LarkMcp(workspace, config)
@@ -60,6 +62,7 @@ class Runtime:
         self.question = None
         # submit 的就绪门，不等于已经创建 Turn 或调用主模型。
         self.initialized = False
+        self.execution_prepared = False
         # 关闭标志使退出流程不再发起耗时的 after 快照；普通停止仍正常收尾。
         self.closed = False
         # 恢复事实只注入下一轮核验，不自动重发旧动作。
@@ -90,7 +93,9 @@ class Runtime:
             "detail": "auto",
         }
 
-    async def initialize(self, resume: str | None = None, *, connect_browser: bool = True):
+    async def initialize(
+        self, resume: str | None = None, *, connect_browser: bool = True, prepare_workspace: bool = True
+    ):
         # 初始化/恢复会话及内核依赖；恢复只协调日志状态，不自动执行旧任务或请求主模型。
         if self.initialized:
             return
@@ -102,6 +107,77 @@ class Runtime:
                 self.image_part,
                 cache_namespace=self.workspace.id,
             )
+        # 只选择当前项目中的会话；恢复既有 Session 需要模型兼容与租约协调。
+        sessions = await self.store.run("sessions")
+        if resume:
+            if resume == "last":
+                if not sessions:
+                    raise KakiError("当前项目还没有可恢复会话")
+                self.session_id = sessions[0]["id"]
+            else:
+                matches = [s for s in sessions if s["id"] == resume or s["id"].startswith(resume)]
+                if len(matches) != 1:
+                    raise KakiError("会话不存在或前缀不唯一")
+                self.session_id = matches[0]["id"]
+            await self.check_session_model(self.session_id)
+        else:
+            self.session_id = await self.store.run(
+                "new_session", "新会话", self.config.permissions.new_session_mode
+            )
+        await self.bind_session(
+            self.session_id, None if prepare_workspace else self.session_workspaces.canonical()
+        )
+        record = await self.store.run("session", self.session_id)
+        self.execution_prepared = prepare_workspace or (
+            self.config.runtime.session_isolation == "shared" and not json.loads(record["execution_json"])
+        )
+        if resume and prepare_workspace:
+            try:
+                self.lease.acquire()
+            except KakiError:
+                self.recovery_plan = {"items": [], "notice": "该会话仍有其他活跃任务，未执行恢复改写"}
+            else:
+                try:
+                    self.recovery_plan = await self.recovery.reconcile(self.session_id)
+                finally:
+                    self.lease.release()
+        self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
+        if connect_browser:
+            await self.ensure_browser()
+            await self.ensure_lark()
+        self.initialized = True
+        await self.emit(
+            "runtime.ready",
+            data={
+                "session_id": self.session_id,
+                "project_root": str(self.workspace.project_root),
+                "execution_root": str(self.workspace.root),
+                "browser_tools": len(self.browser.tools),
+                "browser_warning": self.browser_warning,
+                "lark_warning": self.lark_warning,
+                "recovery": self.recovery_plan,
+            },
+        )
+
+    async def bind_session(self, session, workspace=None):
+        ws = workspace or await self.session_workspaces.ensure(session)
+        rebind = (
+            self.context is not None
+            or ws.root != self.workspace.root
+            or ws.runtime_state != self.workspace.runtime_state
+        )
+        if rebind:
+            await self.lark.close()
+            await self.browser.close()
+        self.workspace, self.session_id = ws, session
+        self.execution_prepared = True
+        self.lease = WorkspaceLease(ws.runtime_state)
+        if rebind:
+            self.browser = BrowserMcp(ws, self.config)
+            self.lark = LarkMcp(ws, self.config)
+            self.checkpoint = Checkpoint(ws, self.store, self.config)
+        self._browser_attempted = self._lark_attempted = False
+        self.browser_warning = self.lark_warning = None
         self.context = ContextEngine(self.workspace, self.store, self.config, self.provider)
         self.understanding = UnderstandingService(self.config, self.provider)
         # 注册真实能力并把依赖检查回调接到 Skill 目录；口头“开放”不会改变工具表。
@@ -131,48 +207,19 @@ class Runtime:
                 True,
             )
         )
-        # 只选择当前项目中的会话；恢复既有 Session 需要模型兼容与租约协调。
-        sessions = await self.store.run("sessions")
-        if resume:
-            if resume == "last":
-                if not sessions:
-                    raise KakiError("当前项目还没有可恢复会话")
-                self.session_id = sessions[0]["id"]
-            else:
-                matches = [s for s in sessions if s["id"] == resume or s["id"].startswith(resume)]
-                if len(matches) != 1:
-                    raise KakiError("会话不存在或前缀不唯一")
-                self.session_id = matches[0]["id"]
-            await self.check_session_model(self.session_id)
-            try:
-                self.lease.acquire()
-            except KakiError:
-                self.recovery_plan = {"items": [], "notice": "工作区仍有其他活跃任务，未执行恢复改写"}
-            else:
-                try:
-                    self.recovery_plan = await self.recovery.reconcile(self.session_id)
-                finally:
-                    self.lease.release()
-        else:
-            self.session_id = await self.store.run(
-                "new_session", "新会话", self.config.permissions.new_session_mode
-            )
         await self.load_session_permission()
-        self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
-        if connect_browser:
-            await self.ensure_browser()
-            await self.ensure_lark()
-        self.initialized = True
-        await self.emit(
-            "runtime.ready",
-            data={
-                "session_id": self.session_id,
-                "browser_tools": len(self.browser.tools),
-                "browser_warning": self.browser_warning,
-                "lark_warning": self.lark_warning,
-                "recovery": self.recovery_plan,
-            },
-        )
+        self.context.last_metadata = (await self.store.run("context_get", session))["plan"]
+
+    async def prepare_execution(self):
+        if self.execution_prepared and not self.workspace.execution_session:
+            row = await self.store.run("session", self.session_id)
+            if json.loads(row["execution_json"]).get("status") == "ready":
+                self.execution_prepared = False
+        if not self.execution_prepared:
+            await self.bind_session(self.session_id)
+            await self.emit(
+                "runtime.execution", data={"session_id": self.session_id, "path": str(self.workspace.root)}
+            )
 
     async def ensure_browser(self):
         # 可选 MCP 惰性连接；连接失败记录警告，让本地代码能力仍能工作。
@@ -210,8 +257,8 @@ class Runtime:
         if self.active and not self.active.done():
             raise KakiError("请先取消当前任务")
         mode = self.config.permissions.new_session_mode if permission_mode is None else permission_mode
-        self.session_id = await self.store.run("new_session", title, mode)
-        await self.load_session_permission()
+        session = await self.store.run("new_session", title, mode)
+        await self.bind_session(session)
         self.recovery_plan = {}
         return self.session_id
 
@@ -226,14 +273,16 @@ class Runtime:
         if len(matches) != 1:
             raise KakiError("会话不存在或前缀不唯一")
         await self.check_session_model(matches[0]["id"])
-        self.lease.acquire()
+        workspace = await self.session_workspaces.ensure(matches[0]["id"])
+        lease = WorkspaceLease(workspace.runtime_state)
+        lease.acquire()
         try:
-            self.session_id = matches[0]["id"]
-            await self.load_session_permission()
+            await self.bind_session(matches[0]["id"], workspace)
+            self.lease = lease
             self.recovery_plan = await self.recovery.reconcile(self.session_id)
             self.context.last_metadata = (await self.store.run("context_get", self.session_id))["plan"]
         finally:
-            self.lease.release()
+            lease.release()
         return self.session_id
 
     async def load_session_permission(self):
@@ -279,6 +328,7 @@ class Runtime:
 
     async def _turn(self, text: str, request_id: str | None) -> TurnResult:
         # 一轮请求的唯一生命周期边界：接收/幂等 → 理解与澄清 → AgentLoop → 快照/统计/终态。
+        await self.prepare_execution()
         turn = ""
         result = None
         user = None
@@ -308,7 +358,9 @@ class Runtime:
         self.lease.acquire()
         try:
             # 2. 接收请求与原始输入同事务提交；重复 request_id 返回旧结果，不创建新副作用。
-            accepted, user, created = await self.store.run("accept_turn", self.session_id, text, request_id)
+            accepted, user, created = await self.store.run(
+                "accept_turn", self.session_id, text, request_id, execution_root=str(self.workspace.root)
+            )
             if not created:
                 rows = await self.store.run("turns", self.session_id)
                 previous = next(row for row in rows if row["id"] == accepted)
@@ -351,7 +403,7 @@ class Runtime:
                 result = TurnResult(turn, "completed", answer, "manual_compaction")
             else:
                 await self.emit("understanding.started", turn)
-                # 4. 任务理解最多额外推断一次；关键歧义仍由真实用户回答，不据模型标签授权。
+                # 4. 两组件独立预算并行增强；关键歧义仍由人回答，不据模型标签授权。
                 request = await self.understanding.prepare(user, history)
                 ambiguity = self.config.understanding.ambiguity
                 rounds = 0

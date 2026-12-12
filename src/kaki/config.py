@@ -99,6 +99,7 @@ class CheckpointOptions(Options):
 class RuntimeOptions(Options):
     # 内核资源策略容器，与某个 Session 的运行状态分开。
     checkpoint: CheckpointOptions = Field(default_factory=CheckpointOptions)
+    session_isolation: Literal["worktree", "shared"] = "worktree"
 
 
 class ExecOptions(Options):
@@ -207,14 +208,24 @@ class PromptCacheOptions(Options):
     send_key: bool = True
 
 
+class ComponentModelOptions(Options):
+    model: str | None = None
+    timeout_seconds: float | None = Field(default=None, gt=0, le=60)
+    max_attempts: int | None = Field(default=None, ge=1, le=20)
+    input_tokens: int | None = Field(default=None, ge=512, le=8192)
+    output_tokens: int | None = Field(default=None, ge=256, le=2048)
+
+
 class IntentOptions(Options):
     # 意图识别策略可独立选择，不能据此给工具授予权限。
     strategy: Literal["rules", "llm", "hybrid"] = "hybrid"
+    llm: ComponentModelOptions = Field(default_factory=ComponentModelOptions)
 
 
 class RewriteOptions(Options):
     # 改写策略与检索目标；原文总在，派生词只辅助查找。
     strategy: Literal["local", "llm", "hybrid"] = "hybrid"
+    llm: ComponentModelOptions = Field(default_factory=ComponentModelOptions)
     targets: list[Literal["skills", "history", "memory", "code"]] = Field(
         default_factory=lambda: ["skills", "history", "memory", "code"]
     )
@@ -222,11 +233,11 @@ class RewriteOptions(Options):
 
 
 class UnderstandingModelOptions(Options):
-    # 额外联合理解调用的单次/时限/输入输出预算，主循环不共享这次重试额度。
+    # 两个组件继承的默认参数；次数计数独立，主循环也不共用其额度。
     model: str | None = None
     timeout_seconds: float = Field(default=10, gt=0, le=60)
-    max_extra_calls_per_turn: Literal[1] = 1
-    max_attempts: Literal[1] = 1
+    max_attempts: int = Field(default=3, ge=1, le=20)
+    retry_delay_seconds: float = Field(default=0.25, ge=0, le=5)
     input_tokens: int = Field(default=4096, ge=512, le=8192)
     output_tokens: int = Field(default=1024, ge=256, le=2048)
 
@@ -245,6 +256,19 @@ class UnderstandingOptions(Options):
     rewrite: RewriteOptions = Field(default_factory=RewriteOptions)
     llm: UnderstandingModelOptions = Field(default_factory=UnderstandingModelOptions)
     ambiguity: AmbiguityOptions = Field(default_factory=AmbiguityOptions)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_joint_quota(cls, value):
+        # 旧文件的总次数上限迁移成各组件默认值；运行时不再维护共享额度池。
+        if isinstance(value, dict) and isinstance(value.get("llm"), dict):
+            value = dict(value)
+            llm = dict(value["llm"])
+            cap = llm.pop("max_extra_calls_per_turn", llm.pop("maxExtraCallsPerTurn", None))
+            if cap is not None and "max_attempts" not in llm and "maxAttempts" not in llm:
+                llm["max_attempts"] = cap
+            value["llm"] = llm
+        return value
 
 
 class ShellPermissions(Options):

@@ -128,7 +128,9 @@ async def test_remove_close_failure_releases_database_and_keeps_path(workspace, 
 
 
 @pytest.mark.asyncio
-async def test_send_waiting_for_lookup_cannot_start_after_removal(workspace, config, monkeypatch):
+@pytest.mark.parametrize("isolation", ["shared", "worktree"])
+async def test_send_waiting_for_lookup_cannot_start_after_removal(workspace, config, monkeypatch, isolation):
+    config.runtime.session_isolation = isolation
     provider = ScriptedProvider()
     app = controller(config, provider)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -378,7 +380,7 @@ async def test_v1_database_migration_preserves_facts_and_backup(workspace):
     finally:
         await store.close()
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
     backup = next(workspace.state.glob("old.sqlite3.v1-*.backup"))
     with sqlite3.connect(backup) as db:
         assert db.execute("SELECT title FROM sessions").fetchone()[0] == "历史对话"

@@ -85,9 +85,9 @@ def document_ref(value):
 class LarkMcp:
     def __init__(self, workspace, config):
         self.workspace, self.option = workspace, config.tools.mcp_servers.get("lark")
-        self.root = workspace.state / "lark"
+        self.root = workspace.runtime_state / "lark"
         self.client = StdioMcpClient(
-            workspace, self.option, label="lark", log_name="lark-mcp.log", cwd=workspace.state
+            workspace, self.option, label="lark", log_name="lark-mcp.log", cwd=workspace.runtime_state
         )
 
     @property
@@ -170,7 +170,11 @@ class LarkMcp:
 
     def _content(self, value, *, create):
         path = Path(value).expanduser().resolve()
-        if not any(path.is_relative_to(self.workspace.state / x) for x in ["artifacts", "workflows"]):
+        if not (
+            path.is_relative_to(self.workspace.state / "artifacts")
+            or path.is_relative_to(self.workspace.state / "workflows")
+            or path.is_relative_to(self.workspace.runtime_state / "workflows")
+        ):
             raise KakiError("文稿必须来自当前项目artifacts/workflows；先用kaki_artifact_write保存")
         if not path.is_file() or path.stat().st_size > 512 * 1024:
             raise KakiError("文稿必须为512KiB以内的普通UTF-8文件")

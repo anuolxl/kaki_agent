@@ -34,10 +34,22 @@ class BrowserMcp(StdioMcpClient):
         args = list(
             self.option.args or ["-y", f"@playwright/mcp@{PLAYWRIGHT_VERSION}", "--browser", "chrome"]
         )
+        if self.workspace.execution_session:
+            # 即便项目配置了固定profile，也不能让两个会话共用浏览器可变状态。
+            isolated, index = [], 0
+            while index < len(args):
+                if args[index] in {"--user-data-dir", "--output-dir"}:
+                    index += 2
+                elif args[index].startswith(("--user-data-dir=", "--output-dir=")):
+                    index += 1
+                else:
+                    isolated.append(args[index])
+                    index += 1
+            args = isolated
         if "--isolated" not in args and not any(x.startswith("--user-data-dir") for x in args):
-            args += ["--user-data-dir", str(self.workspace.state / "browser-profile")]
+            args += ["--user-data-dir", str(self.workspace.runtime_state / "browser-profile")]
         if not any(x.startswith("--output-dir") for x in args):
-            args += ["--output-dir", str(self.workspace.state / "browser-output")]
+            args += ["--output-dir", str(self.workspace.runtime_state / "browser-output")]
         return args
 
     async def start(self):

@@ -1,6 +1,8 @@
-# App 层契约（v0.3）
+# App 层契约（v0.7）
 
 实现：`src/kaki/desktop.py`、`app_server.py`、`app_controller.py`、`ui/`。本模块只为本机窗口服务，配置沿用内核，未添加第二套 apiKey/model 配置。
+
+**v0.7当前约束：默认每会话独立Engine/Runtime/worktree，同一项目的不同会话可同时执行；同一会话仍单Turn。以下旧版项目级单任务描述只适用于runtime.sessionIsolation=shared兼容模式。SQLite为schema5，字段与恢复见[会话隔离契约](session-isolation.md)。**
 
 ## 生命周期与并发
 
@@ -118,3 +120,17 @@ tests/test_app_controller.py 覆盖业务状态/持久化；test_app_server.py �
 - `AppController.new_session(workspace,title,permission_mode=None)` 只创建记录；set_session_permission只修改指定会话，Controller占用检查覆盖Turn尚未创建的准备阶段，Store活跃Turn检查覆盖跨进程请求。后台任务在切换/接受Turn时加载权限，不因浏览别的会话而改变正在运行任务的授权。
 
 此字段不进入模型API Key配置，不扩大HTTP鉴权范围。只有通过现有同源Cookie/Bearer入口的用户操作可以修改，模型工具和普通消息中的 `permission_mode` 文本不能改变该字段。数据库兼容、授权顺序与固定前缀见[核心契约](core.md#v066-会话级授权与schema4)。
+
+
+## v0.7 会话级执行接口
+
+- `session_engines[(workspace_id,session_id)]` 管执行，`engines[workspace_id]` 管默认导航/事实访问，`project_workspaces`保存源目录。`all_engines`去重，避免重复关闭同一对象。
+- send在查询持久Session后建立或复用其Engine；同Session竞争409，不因其它Session busy而拒绝。shared模式仍按项目互斥。任务在preparing阶段绑定专属目录；普通历史查询不创建worktree。
+- GET `/api/state` 新增session_isolation，默认worktree。GET会话列表的每行新增busy/phase；GET会话detail新增execution（sessions.execution_json的解析对象）。
+- WS `workspace.changed` 新增session_id和project_busy；live属于该Session，project_busy是全项目汇总。前端正文、问题、停止按钮只接受当前Session事件，其它事件仅更新侧栏。shared模式保留旧的otherRunning提示。
+- stop/answer/归档/权限变更定位目标会话；工作区删除检查所有会话，关闭全部对应Runtime并保留目录；App关闭分别收尾所有会话。
+- 执行目录与初始分支显示在状态条下方，记录不是自动合并承诺。修改留在专属分支，用户显式提交MR或选择合回源工作树。
+
+模型层没有新增远端微服务或多Agent调度。两个理解请求的quota按组件/Turn独立，也不与另一个会话共用。API身份、Origin/Host、Cookie/Bearer和工具权限保护不变。
+
+前端pendingRequests与composerDrafts以workspace/session键保存，composerKey标识输入框当前归属；切换会话保存未发送草稿，A的迟到send/stop响应不清空或禁用B。草稿为窗口内存态，不作为数据库事实。单个Runtime关闭失败时Controller仍等待其它Runtime释放后再报告错误，不能提前宣告全部关闭。

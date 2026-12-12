@@ -98,9 +98,12 @@ class Skills:
         self.workspace, self.config = workspace, config
         self.roots = [
             kaki_home() / "skills",
+            workspace.project_root / ".kaki" / "skills",
+            workspace.project_root / ".agents" / "skills",
             workspace.root / ".kaki" / "skills",
             workspace.root / ".agents" / "skills",
         ]
+        self.roots = list(dict.fromkeys(self.roots))
         self.available_tools = None
         self.available_commands = None
 
@@ -281,5 +284,14 @@ class Rules:
         # 把规则和实际来源路径放入提示，方便理解继承关系与定位约束。
         parts = []
         for path in self.workspace.rule_files:
+            if self.workspace.source_root and path.is_relative_to(self.workspace.source_root):
+                candidate = self.workspace.root / path.relative_to(self.workspace.source_root)
+                try:
+                    candidate = self.workspace.path(str(candidate))
+                except KakiError:
+                    pass
+                else:
+                    if candidate.is_file():
+                        path = candidate
             parts.append(f"## Repository instructions: {path}\n" + path.read_text(errors="replace"))
         return "\n\n".join(parts)

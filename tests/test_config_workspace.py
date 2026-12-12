@@ -101,5 +101,9 @@ def test_understanding_config_aliases_switches_and_blank_env(tmp_path, monkeypat
     assert config.permissions.mode == "read_only"
     monkeypatch.setenv("KAKI_UNDERSTANDING__INTENT__STRATEGY", "hybrid")
     assert load_config(path).understanding.intent.strategy == "hybrid"
+    assert (
+        Config.model_validate({"understanding": {"llm": {"maxAttempts": 3}}}).understanding.llm.max_attempts
+        == 3
+    )
     with pytest.raises(ValueError):
-        Config.model_validate({"understanding": {"llm": {"maxAttempts": 2}}})
+        Config.model_validate({"understanding": {"llm": {"maxAttempts": 21}}})

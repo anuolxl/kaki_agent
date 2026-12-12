@@ -345,9 +345,10 @@ class RightCodeProvider:
                     ),
                     None,
                 )
-                if optional and not visible and attempt + 1 < max_attempts:
+                if optional and not visible:
                     self.disabled_parameters.add(optional)
-                    continue
+                    if attempt + 1 < max_attempts:
+                        continue
                 if (
                     not visible
                     and category in ("network", "rate_limit", "upstream")

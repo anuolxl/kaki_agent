@@ -1,6 +1,6 @@
-# Kaki 核心契约（当前v0.6.6）
+# Kaki 核心契约（当前v0.7.0）
 
-此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，每个 Git 工作区最多单活跃 Turn；边界检查不是 OS 沙箱。
+此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，同一会话最多单活跃Turn；默认独立worktree允许同源仓库多会话并发；边界检查不是 OS 沙箱。
 
 **v0.5当前差量优先阅读：[稳定请求前缀契约](prompt-cache.md)。** 默认启用固定developer头、全量允许工具Schema规范化、锚定且可重放的任务上下文、跨Turn窗口投影和发送前漂移门禁。本文下方v0.3/v0.4历史策略中“系统提示注入动态检索”“发现后才加载Schema”“收尾移除工具”在稳定模式下由该契约替代；权限与原始会话事实契约继续有效。
 
@@ -14,7 +14,7 @@ Config 接受 camelCase/snake_case；优先级 CLI > 非空 KAKI_ 双下划线�
 
 | 类型 | 必填与默认 | 语义/构造点 |
 |---|---|---|
-| Workspace | root/state/id；knowledge_roots/rule_files=[] | root 是 Git 规范根；id 为路径 SHA256 前16位，Workspace.resolve 构造。移动目录改变作用域 |
+| Workspace | root/state/id；knowledge_roots/rule_files=[]；source_root=null/execution_session=空 | root为实际执行根；project_root为规范源根，id由源路径派生；runtime_state按会话分隔。Workspace.resolve与SessionWorkspaces构造，见session-isolation.md |
 | Message | role必填，content=''，id=0，session_id/turn_id=''，tool_calls/native_items/parts/artifacts=[]，tool_call_id=None，created_at=UTC | Store._append 赋数据库ID和作用域，payload不含内部ID/时间；native_items保留Responses原生输出顺序，parts是图片引用，artifacts是完整输出引用 |
 | Message.prompt_context | before/after文本数组映射，默认{} | v0.5派生上下文，独立prompt.context事件重放；不写入canonical payload，wire按锚点发送developer块；完整字段与构造/验证见prompt-cache.md |
 | ToolCall | id/name/arguments必填 | id是模型 call_id，不等于执行run_id；Provider完整终事件后构造 |
@@ -26,18 +26,18 @@ Config 接受 camelCase/snake_case；优先级 CLI > 非空 KAKI_ 双下划线�
 | ContextPlan | include_message_ids/archive_refs/drop_message_ids/memory_sections=[]，working_state_injection/notes='' | Curator私有build或确定性策略构造；ID必须存在；不能拆工具组或丢保护组 |
 | AssembledContext | messages/budget/estimated_tokens必填，metadata={} | 最后预算门输出；metadata包含path/validation/included_ids/plan/skills/memory/archive来源 |
 
-新增字段需同步序列化、Store、Provider、窗口估算、UI、恢复与本表。SQLite schema=4：v1/v2/v3 自动迁移前通过 SQLite backup API 生成包含 WAL 的一致备份 `kaki.sqlite3.v<原版本>-<随机ID>.backup`（0600），保留/补齐 sessions.archived，补齐decisions与sessions.permission_mode并提交版本4；拒绝更高版本，不静默重置。升级前退出旧进程；回滚二进制必须同时恢复匹配的数据库备份，不能让旧进程写v4。规范完整原文始终在messages表，窗口选择/摘要和任务理解均为派生数据。
+新增字段需同步序列化、Store、Provider、窗口估算、UI、恢复与本表。SQLite schema=5：v1/v2/v3/v4 自动迁移前通过 SQLite backup API 生成包含 WAL 的一致备份 `kaki.sqlite3.v<原版本>-<随机ID>.backup`（0600），保留/补齐 sessions.archived，补齐decisions与sessions.permission_mode/execution_json并提交版本5；拒绝更高版本，不静默重置。升级前退出旧进程；回滚二进制必须同时恢复匹配的数据库备份，不能让旧进程写v5。规范完整原文始终在messages表，窗口选择/摘要和任务理解均为派生数据。
 
 ## 持久化表和事务边界
 
 Store.run(operation,*args) 进入唯一ThreadPoolExecutor(1)持有的SQLite连接。WAL、synchronous=FULL、foreign_keys=ON。外部 I/O 不放在事务里。
 
-- sessions(id,workspace_id,title,created,updated,archived,permission_mode)：项目内会话；archived INTEGER NOT NULL DEFAULT 0，0=正常/1=软归档，不删除消息、工具结果或快照。Store._new_session 显式写列；_rename_session 标题去首尾空白、1–80字符、拒绝控制字符；_archive_session 拒绝活跃 Turn。AppController 另拦截尚未创建 Turn 的准备阶段。_sessions/_session_summaries 默认仅正常会话，archived=True 仅归档会话。
+- sessions(id,workspace_id,title,created,updated,archived,permission_mode,execution_json)：项目内会话；archived INTEGER NOT NULL DEFAULT 0，0=正常/1=软归档，不删除消息、工具结果或快照。Store._new_session 显式写列；_rename_session 标题去首尾空白、1–80字符、拒绝控制字符；_archive_session 拒绝活跃 Turn。AppController 另拦截尚未创建 Turn 的准备阶段。_sessions/_session_summaries 默认仅正常会话，archived=True 仅归档会话。
 - turns(id,session_id,request_id UNIQUE,status,text,stop_reason,error,result_json,before_snapshot,after_snapshot,created,ended)：请求幂等与终态。accept_turn 同事务保存用户Message；相同request_id不同内容拒绝；重复终态请求返回旧结果，不再执行。
 - messages(id,session_id,turn_id,seq UNIQUE per session,role,content,payload,created)：稳定递增ID、原始领域payload。
 - tool_runs(id,turn_id,tool_call_id,name,arguments,state,result_json,started,ended)：commit_model 同事务保存assistant原生项与全部planned；mark_running在执行前提交；commit_tool同事务保存结果与tool消息。已完成结果不会被未完成同批读操作覆盖。
 - events(seq,session_id,turn_id,type,payload,created)：事务内关键事实事件。
-- model_calls(id,turn_id,kind,model,status,usage,metadata,created,ended)：每次网络尝试，kind=main/curator/finalize/understanding。累计usage含所有已知调用，usage缺失计unknown_calls；会话恢复模型检查只使用main/finalize，understanding不得改变主会话模型约束。
+- model_calls(id,turn_id,kind,model,status,usage,metadata,created,ended)：每次网络尝试，kind=main/curator/finalize/understanding.intent/understanding.rewrite（保留历史understanding）。累计usage含所有已知调用，usage缺失计unknown_calls；会话恢复模型检查只使用main/finalize，understanding不得改变主会话模型约束。
 - context_state(session_id,manifest,working,plan,version)：可重建的窗口状态，更新递增版本。
 - archives(id,session_id,message_ids,artifact,summary,tags,created)：原文归档，artifact内path/sha256/size；引用限定会话，读取校验哈希。
 - memories(id,workspace_id,user_id,content,kind,state,version,source_ids,created,updated)：active/superseded/retracted，替代产生新版本并保留旧行。
@@ -52,8 +52,8 @@ Turn活跃态queued/running/waiting_user；终态completed/interrupted/cancelled
 
 ## 模块接口
 
-- Runtime.initialize(resume,connect_browser=True)/ensure_browser/submit(text,request_id)->Task/run(...)->TurnResult/answer(question_id,text)/cancel/close。负责租约、before/after和唯一终态发布；interactive标记控制快照策略。App 用 connect_browser=False 打开历史，首次发送才连接 MCP，普通 TUI 保持原行为。close 先标记 closed 再取消，不在进程退出时启动新的 after 快照，记录明确警告；普通停止本轮仍执行正常收尾。恢复机制仍处理强制退出留下的 UNKNOWN。
-- RightCodeProvider.complete(messages,tools,model,max_tokens,turn_id,kind,on_delta,tool_choice,max_attempts=4,cache_scope='',cache_boundary=None)->ModelResponse；close。理解调用固定max_attempts=1，外层10秒deadline；主调用保留原有限重试。delta仅展示，完整终事件后才允许工具执行。稳定模式在发送前检查相同scope的追加关系；主模型/收尾使用Session，理解/Curator使用Turn，固定头还跨scope校验。
+- Runtime.initialize(resume,connect_browser=True,prepare_workspace=True)/ensure_browser/submit(text,request_id)->Task/run(...)->TurnResult/answer(question_id,text)/cancel/close。负责租约、before/after和唯一终态发布；interactive标记控制快照策略。App 用 connect_browser=False 打开历史，首次发送才连接 MCP，普通 TUI 保持原行为。close 先标记 closed 再取消，不在进程退出时启动新的 after 快照，记录明确警告；普通停止本轮仍执行正常收尾。恢复机制仍处理强制退出留下的 UNKNOWN。
+- RightCodeProvider.complete(messages,tools,model,max_tokens,turn_id,kind,on_delta,tool_choice,max_attempts=4,cache_scope='',cache_boundary=None)->ModelResponse；close。每次理解调用固定max_attempts=1，各组件独立重试默认最多3次/单次10秒；主调用保留原有限重试。delta仅展示，完整终事件后才允许工具执行。稳定模式在发送前检查相同scope的追加关系；主模型/收尾使用Session，理解/Curator使用Turn，固定头还跨scope校验。
 - ContextEngine.assemble(session,history,user,tools,force,recovery)->AssembledContext；rebalance(session,window,tools)；after_turn。所有历史选择经闭包/预算门。
 - ToolRegistry.prepare/execute/execute_many：先规范化参数、校验Schema/路径和能力、等待必要授权，再校验真实目标及写入前hash、捕获必要before快照、mark_running和实际I/O；safe READ预检串行、执行最多4并发，其他串行；每个完成立即落库。无权限服务默认拒绝。ToolResult新增executed=True、denied=False、decision_id=None；拒绝/预检失败改executed=false，只有实际进入工具实现才为true。测试证据还必须满足executed，不能由拒绝结果生成verification。
 - BrowserMcp.start/call/close：专用owner task持有stdio/ClientSession，队列串行，独立项目profile，文本/图片/结构化错误规范化。
@@ -179,3 +179,18 @@ Public artifact/archive offsets are nonnegative character positions without a pa
 `kaki_ask_user` 和Understanding澄清仍处理缺少的任务信息；完全授权不自动猜答案。当前用户“只回答/不要修改/不要测试”等明确禁止项优先于会话默认权限。
 
 回归：`tests/test_session_permissions.py` 覆盖默认值/别名、跨Turn与重启、会话隔离、外部能力不弹approval、原文伪造模式无效、明确限制/read_only、v3备份与迁移、活跃修改拒绝、HTTP字段、固定前缀和真实Textual事件交互；既有ask策略回归显式配置new_session_mode=ask。
+
+
+## v0.7 同源多会话并发与独立理解预算
+
+当前默认 `runtime.sessionIsolation=worktree`。App的执行对象从项目级下沉到 `(workspace_id,session_id)`；导航仍按源工作区，执行Runtime/Context/Provider/工具/权限/问题/租约各自独立。项目SQLite与显式项目记忆保留共享语义，事务仍短且不包含网络。shared兼容模式保留单项目单任务限制。
+
+新增 `sessions.execution_json TEXT NOT NULL DEFAULT '{}'`，schema4升级前先备份。字段记录会话worktree的路径、初始分支、base_commit、source_root、状态和失败尝试；只能由宿主写。具体必填性、创建/恢复/取消补偿与命令见[会话隔离契约](session-isolation.md)。Workspace新增source_root/execution_session及project_root/runtime_state属性；项目身份与事实路径不随执行分支变化。
+
+Runtime新增bind_session/prepare_execution。App只读历史的initialize不准备目录；发送阶段先准备/恢复独立目录，再运行各自Turn。停止、回答、归档和权限变更绑定目标Session。工作区删除必须全部会话空闲，关闭所有Runtime但不删除工作树/历史。旧快照跨执行根恢复会明确拒绝。
+
+Understanding不再使用JointAnalysis或共享一次请求。Intent/QueryPlan各自私有Schema，按策略并行，默认各3次尝试，不共享池；一次成功不因另一项重试而重跑。计数、取消、来源保护和独立记账见[理解契约](understanding.md)。RequestContext新增llm_attempts/fallbacks两个默认空映射，保留原文、澄清、strategy及fallback兼容摘要。
+
+回归覆盖真实Git工作树的同文件并行读写、原index/HEAD保留、准备取消重试、跨实例恢复、Session HTTP/WS路由、独立MCP/快照目录、v4备份与授权保留、实际SDK请求次数、前缀与失败回退。历史章节按版本保留，涉及当前并发/配额/Schema时以本节和对应模块契约为准。
+
+v0.7接单增加 `Store.accept_turn(...,execution_root=None)` 可选内部参数，由Runtime传入实际目录；turn.started事件新增execution_root。BEGIN IMMEDIATE短事务内统一校验原始request_id、归档状态、同Session活跃Turn和已绑定目录，避免异步导航校验后发生归档/目录竞争；重复请求仍返回原事实，不重放工具。无业务I/O进入该事务。工作树路径除项目归属外还绑定Session目录前缀，不能通过复制记录指向另一会话。

@@ -31,13 +31,6 @@ class QueryPlan(BaseModel):
     unresolved: list[str] = Field(default_factory=list, max_length=5)
 
 
-class JointAnalysis(BaseModel):
-    # 一次理解调用同时产出 intent/rewrite 的严格 Schema，避免拆成两次额外模型请求。
-    model_config = ConfigDict(extra="forbid")
-    intent: Intent
-    rewrite: QueryPlan
-
-
 @dataclass
 class RequestContext:
     # 把原始请求、派生理解和真实澄清分开保存，供后续检索和权限选择正确来源。
@@ -55,6 +48,8 @@ class RequestContext:
     strategy: dict = field(default_factory=dict)
     # 超时、预算或输出校验等回退原因，不存原始异常。
     fallback: str | None = None
+    llm_attempts: dict[str, int] = field(default_factory=dict)
+    fallbacks: dict[str, str] = field(default_factory=dict)
 
     @property
     def human_text(self):
@@ -85,5 +80,7 @@ class RequestContext:
             "rewrite": self.rewrite.model_dump(),
             "strategy": self.strategy,
             "fallback": self.fallback,
+            "llm_attempts": self.llm_attempts,
+            "fallbacks": self.fallbacks,
             "clarification_message_ids": [c["message_id"] for c in self.clarifications],
         }

@@ -395,6 +395,18 @@ class KakiApp(App):
                 + json.dumps(self.runtime.context.last_metadata, ensure_ascii=False, indent=2)
                 + "\n```",
             )
+        elif command == "/workspace":
+            row = await self.runtime.store.run("session", self.runtime.session_id)
+            value = {
+                "project_root": str(self.runtime.workspace.project_root),
+                "execution_root": str(self.runtime.workspace.root),
+                "execution": json.loads(row.get("execution_json") or "{}"),
+            }
+            await self.bubble(
+                "workspace-" + str(len(self.bubbles)),
+                "assistant",
+                "```json\n" + json.dumps(value, ensure_ascii=False, indent=2) + "\n```",
+            )
         elif command == "/memory":
             rows = await self.runtime.store.run("memories", self.runtime.config.memory.user_id)
             await self.bubble(
@@ -424,7 +436,7 @@ class KakiApp(App):
             await self.bubble(
                 "help-" + str(len(self.bubbles)),
                 "assistant",
-                "/new [full_access|ask] 新会话（默认完全授权） · /permissions [full_access|ask] 查看/切换本会话授权 · /sessions 会话列表 · /resume ID/last 恢复 · /compact 手动整理上下文 · /context 预算诊断 · /memory 项目记忆 · /undo [turn_id] 文件恢复预览 · /quit 退出。\n停止按钮仅停止本轮；Ctrl+C退出整个程序。已发生的文件修改不会自动撤回。",
+                "/new [full_access|ask] 新会话（默认完全授权） · /permissions [full_access|ask] 查看/切换本会话授权 · /workspace 执行目录 · /sessions 会话列表 · /resume ID/last 恢复 · /compact 手动整理上下文 · /context 预算诊断 · /memory 项目记忆 · /undo [turn_id] 文件恢复预览 · /quit 退出。\n停止按钮仅停止本轮；Ctrl+C退出整个程序。已发生的文件修改不会自动撤回。",
             )
         else:
             raise KakiError("未知命令，使用 /help")

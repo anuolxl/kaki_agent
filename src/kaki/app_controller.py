@@ -17,7 +17,7 @@ from markdown_it.common.utils import escapeHtml
 from kaki.config import Config, kaki_home, safe_error
 from kaki.runtime import Runtime
 from kaki.types import Event, KakiError
-from kaki.workspace import Workspace
+from kaki.workspace import Workspace, WorkspaceLease
 
 BUSY_PHASES = {"preparing", "running", "model", "tool", "compacting", "waiting_user", "finishing", "stopping"}
 PHASE_LABELS = {
@@ -47,7 +47,7 @@ def render_markdown(text: str) -> str:
 
 @dataclass
 class Engine:
-    # 每个项目一个 UI 执行投影，持有一个 Runtime；它不是数据库中的 Session 或 Turn。
+    # 会话执行投影；项目默认Engine兼任导航读者，原始事实仍由Store拥有。
     # 当前项目的内核实例，生命周期归 Controller。
     runtime: Runtime
     # App 自己的接单任务；准备阶段可能还没有 Runtime.active。
@@ -106,8 +106,10 @@ class AppController:
     # App 层资源所有者：管理项目 Engine、事件订阅与 UI 会话操作，不重写 AgentLoop。
     def __init__(self, config: Config, *, runtime_factory=Runtime):
         self.config, self.runtime_factory = config, runtime_factory
-        # 每工作区一个 Engine/Runtime；同项目的多会话共用该执行内核。
+        # 保留项目导航入口；真正并行的执行对象在下方session_engines中。
         self.engines: dict[str, Engine] = {}
+        self.session_engines: dict[tuple[str, str], Engine] = {}
+        self.project_workspaces: dict[str, Workspace] = {}
         # 各 WS 客户端独立队列，慢浏览器不能卡住全体执行。
         self.subscribers: set[asyncio.Queue] = set()
         # 仅串行资源创建；不能把长模型/网络请求放在这把锁里。
@@ -182,7 +184,12 @@ class AppController:
             engine.notification.cancel()
             engine.notification = None
         self.publish(
-            "workspace.changed", workspace_id=engine.runtime.workspace.id, live=engine.live(), reload=reload
+            "workspace.changed",
+            workspace_id=engine.runtime.workspace.id,
+            session_id=engine.session,
+            project_busy=self.project_busy(engine.runtime.workspace.id),
+            live=engine.live(),
+            reload=reload,
         )
 
     async def observe(self, engine: Engine, event: Event):
@@ -240,7 +247,15 @@ class AppController:
         self.notify(
             engine,
             reload=event.type
-            in {"turn.started", "model.committed", "tool.started", "tool.finished", "turn.finished"},
+            in {
+                "turn.started",
+                "model.committed",
+                "tool.started",
+                "tool.finished",
+                "turn.finished",
+                "runtime.execution",
+                "runtime.ready",
+            },
         )
 
     async def open_workspace(self, path: str):
@@ -270,23 +285,30 @@ class AppController:
                     ):
                         selected = row["id"]
                         break
-                await rt.initialize(selected, connect_browser=False)
+                await rt.initialize(selected, connect_browser=False, prepare_workspace=False)
                 engine.session = rt.session_id
-                # An existing process holding the lease retains its running records.
-                try:
-                    rt.lease.acquire()
-                except KakiError:
-                    pass
-                else:
+                # 只恢复未被对应会话租约持有的记录，不能用一个项目锁误伤其它活跃会话。
+                for row in rows:
+                    execution = json.loads(row.get("execution_json") or "{}")
+                    state = (
+                        ws.state / "sessions" / row["id"] if execution.get("status") == "ready" else ws.state
+                    )
+                    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    lease = WorkspaceLease(state)
                     try:
-                        for row in rows:
-                            await rt.store.run("recover", row["id"])
+                        lease.acquire()
+                    except KakiError:
+                        continue
+                    try:
+                        await rt.store.run("recover", row["id"])
                     finally:
-                        rt.lease.release()
+                        lease.release()
             except BaseException:
                 await rt.close()
                 raise
             self.engines[ws.id] = engine
+            self.project_workspaces[ws.id] = ws
+            self.session_engines[(ws.id, engine.session)] = engine
             self.paths = [str(ws.root), *(p for p in self.paths if p != str(ws.root))][:50]
             await asyncio.to_thread(self._save_paths)
             self.publish("projects.changed")
@@ -302,8 +324,10 @@ class AppController:
             raise KakiError("正在打开或删除工作区，请稍后重试")
         if path not in self.paths:
             raise KakiError("工作区已不在列表中，请刷新后重试")
-        engine = next((e for e in self.engines.values() if str(e.runtime.workspace.root) == path), None)
-        if engine and (engine.busy or engine.runtime.active and not engine.runtime.active.done()):
+        engine = next(
+            (e for e in self.engines.values() if str(e.runtime.workspace.project_root) == path), None
+        )
+        if engine and self.project_busy(engine.runtime.workspace.id):
             raise KakiError("该工作区仍有任务正在运行，请先停止或等待本轮结束")
         # 在第一个 await 前关掉接单通道，防止准备中的 send 在关闭数据库后启动任务。
         self.removing_path = path
@@ -316,14 +340,26 @@ class AppController:
     async def _remove_workspace(self, path, engine):
         try:
             if engine:
-                if engine.notification:
-                    engine.notification.cancel()
-                    engine.notification = None
+                workspace = engine.runtime.workspace.id
+                owners = [e for e in self.all_engines() if e.runtime.workspace.id == workspace]
+                for owner in owners:
+                    if owner.notification:
+                        owner.notification.cancel()
+                        owner.notification = None
                 try:
-                    await asyncio.wait_for(self._close_engine(engine), 10)
+                    results = await asyncio.gather(
+                        *(asyncio.wait_for(self._close_engine(owner), 10) for owner in owners),
+                        return_exceptions=True,
+                    )
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            raise result
                 finally:
-                    # 关闭过的 Runtime 不能复用；保存失败时保留路径，重开时重建并恢复历史。
-                    self.engines.pop(engine.runtime.workspace.id, None)
+                    self.engines.pop(workspace, None)
+                    self.project_workspaces.pop(workspace, None)
+                    self.session_engines = {
+                        key: owner for key, owner in self.session_engines.items() if key[0] != workspace
+                    }
             paths = [p for p in self.paths if p != path]
             await asyncio.to_thread(self._save_paths, paths)
             self.paths = paths
@@ -335,12 +371,26 @@ class AppController:
             self.removing_path = None
             self.removal_task = None
 
-    def engine(self, identity: str):
+    def all_engines(self):
+        return list({id(e): e for e in [*self.engines.values(), *self.session_engines.values()]}.values())
+
+    def project_busy(self, workspace):
+        return any(
+            e.runtime.workspace.id == workspace
+            and (e.busy or e.runtime.active and not e.runtime.active.done())
+            for e in self.all_engines()
+        )
+
+    def engine(self, identity: str, session: str | None = None):
         # 只访问已打开的项目，避免一个拼错的 workspace_id 隐式创建资源。
         if identity not in self.engines:
             raise KakiError("请先打开该工作区")
-        engine = self.engines[identity]
-        if str(engine.runtime.workspace.root) == self.removing_path:
+        engine = (
+            self.session_engines.get((identity, session), self.engines[identity])
+            if session and self.config.runtime.session_isolation == "worktree"
+            else self.engines[identity]
+        )
+        if str(engine.runtime.workspace.project_root) == self.removing_path:
             raise KakiError("工作区正在删除，请稍后重试")
         return engine
 
@@ -351,9 +401,12 @@ class AppController:
                 "path": path,
                 "name": Path(path).name,
                 "workspace_id": next(
-                    (k for k, e in self.engines.items() if str(e.runtime.workspace.root) == path), None
+                    (k for k, e in self.engines.items() if str(e.runtime.workspace.project_root) == path),
+                    None,
                 ),
-                "busy": any(str(e.runtime.workspace.root) == path and e.busy for e in self.engines.values()),
+                "busy": any(
+                    str(e.runtime.workspace.project_root) == path and e.busy for e in self.all_engines()
+                ),
             }
             for path in self.paths
         ]
@@ -361,7 +414,12 @@ class AppController:
     async def sessions(self, workspace: str, archived=False):
         # 读取会话摘要供侧边栏显示，支持归档视图；不改变当前执行会话。
         e = self.engine(workspace)
-        return await e.runtime.store.run("session_summaries", archived)
+        rows = await e.runtime.store.run("session_summaries", archived)
+        for row in rows:
+            owner = self.engine(workspace, row["id"])
+            row["busy"] = owner.session == row["id"] and owner.busy
+            row["phase"] = owner.phase if row["busy"] else "idle"
+        return rows
 
     async def detail(self, workspace: str, session: str):
         # 组合持久历史与内存 live 投影；这些字段的来源和恢复保证不同。
@@ -404,11 +462,32 @@ class AppController:
             "session": metadata,
             "messages": visible,
             "turns": turn_values,
-            "live": e.live(),
+            "live": self.session_live(workspace, session),
+            "execution": json.loads(metadata.get("execution_json") or "{}"),
             "model": self.config.agents.defaults.model,
             "context": await store.run("context_get", session),
             "seq": self.seq,
         }
+
+    def session_live(self, workspace, session):
+        owner = self.engine(workspace, session)
+        value = owner.live()
+        if self.config.runtime.session_isolation == "worktree" and owner.session != session:
+            value.update(
+                session_id=session,
+                busy=False,
+                phase="idle",
+                label=PHASE_LABELS["idle"],
+                started_at=None,
+                turn_id="",
+                drafts={},
+                tools=[],
+                warnings=[],
+                result=None,
+                pending_text="",
+                question=None,
+            )
+        return value
 
     async def new_session(self, workspace, title="新会话", permission_mode=None):
         # 创建会话供界面浏览；不切换正在执行中的 Runtime。
@@ -419,11 +498,11 @@ class AppController:
         return identity
 
     async def set_session_permission(self, workspace, session, mode):
-        e = self.engine(workspace)
+        e = self.engine(workspace, session)
         if e.busy and e.session == session:
             raise KakiError("请先结束或停止本轮任务再修改授权模式")
-        await e.runtime.store.run("set_session_permission", session, mode)
-        if not e.busy and e.runtime.session_id == session:
+        await self.engine(workspace).runtime.store.run("set_session_permission", session, mode)
+        if not e.busy and e.runtime.initialized and e.runtime.session_id == session:
             await e.runtime.load_session_permission()
         self.notify(e, reload=True)
         self.publish("projects.changed")
@@ -435,10 +514,10 @@ class AppController:
 
     async def archive(self, workspace, session, archived):
         # 归档是隐藏会话而非删除事实；准备期尚无 Turn 时也需要 busy 检查。
-        e = self.engine(workspace)
+        e = self.engine(workspace, session)
         if e.busy and e.session == session:
             raise KakiError("请先停止或等待本轮任务结束")
-        await e.runtime.store.run("archive_session", session, archived)
+        await self.engine(workspace).runtime.store.run("archive_session", session, archived)
         self.publish("projects.changed")
 
     async def send(self, workspace: str, session: str, text: str, request_id=None):
@@ -446,18 +525,29 @@ class AppController:
         e = self.engine(workspace)
         if self.closed:
             raise KakiError("App正在退出")
-        if e.busy:
-            raise KakiError("该仓库已有任务正在运行，请等待或停止后再发送")
+        if self.config.runtime.session_isolation == "shared" and self.project_busy(workspace):
+            raise KakiError("共享目录模式中该仓库已有任务正在运行，请等待或停止后再发送")
         if not text.strip() or len(text) > 100000:
             raise KakiError("消息需要1–100000个字符")
         row = await e.runtime.store.run("session", session)
         if row["archived"]:
             raise KakiError("请先恢复已归档会话")
-        # Recheck after the asynchronous lookup, before installing the owned Task.
         if self.closed or self.engine(workspace) is not e:
+            raise KakiError("工作区已关闭或重新打开，请重新发送")
+        # 每个会话有独立Engine/Runtime；同一会话仍只接受一个Turn。
+        if self.config.runtime.session_isolation == "worktree":
+            key = (workspace, session)
+            if key not in self.session_engines:
+                rt = self.runtime_factory(self.project_workspaces[workspace], self.config)
+                owner = Engine(rt, session=session)
+                rt.listeners.append(lambda event: self.observe(owner, event))
+                self.session_engines[key] = owner
+            e = self.session_engines[key]
+        # Recheck after the asynchronous lookup, before installing the owned Task.
+        if self.closed or self.engine(workspace, session) is not e:
             raise KakiError("工作区已关闭，请重新打开")
         if e.busy:
-            raise KakiError("该仓库已有任务正在运行")
+            raise KakiError("该会话已有任务正在运行，请等待或停止后再发送")
         e.session = session
         e.phase = "preparing"
         e.started = time.time()
@@ -473,8 +563,11 @@ class AppController:
     async def _execute(self, e: Engine, text, request_id):
         # App 接单后的真实任务所有者；切会话、准备 MCP、等待 Runtime.run 后才解除 busy。
         try:
-            if e.runtime.session_id != e.session:
+            if not e.runtime.initialized:
+                await e.runtime.initialize(e.session, connect_browser=False)
+            elif e.runtime.session_id != e.session:
                 await e.runtime.switch_session(e.session)
+            await e.runtime.prepare_execution()
             await e.runtime.ensure_browser()
             await e.runtime.ensure_lark()
             result = await e.runtime.run(text, request_id)
@@ -501,7 +594,7 @@ class AppController:
 
     async def stop(self, workspace: str, session: str):
         # 停止本轮：准备阶段取消 Controller Task，内核已接单则交给 Runtime.cancel。
-        e = self.engine(workspace)
+        e = self.engine(workspace, session)
         if e.session != session or not e.busy:
             raise KakiError("该会话没有可停止的本轮任务")
         e.phase = "stopping"
@@ -518,7 +611,7 @@ class AppController:
 
     async def answer(self, workspace, session, question_id, text, choice=None):
         # 回答必须属于当前活跃会话与问题；前端浏览其他会话不能误答执行中的授权。
-        e = self.engine(workspace)
+        e = self.engine(workspace, session)
         if e.session != session or not e.busy:
             raise KakiError("该会话没有待回答的问题")
         if not text.strip() or len(text) > 100000:
@@ -535,11 +628,16 @@ class AppController:
         if self.removal_task:
             with contextlib.suppress(KakiError):
                 await asyncio.shield(self.removal_task)
-        for e in self.engines.values():
+        for e in self.all_engines():
             if e.notification:
                 e.notification.cancel()
-        await asyncio.gather(*(self._close_engine(e) for e in self.engines.values()))
+        results = await asyncio.gather(
+            *(self._close_engine(e) for e in self.all_engines()), return_exceptions=True
+        )
         self.publish("app.closed")
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def _close_engine(self, e):
         # 逐项目取消刷新定时器与任务并释放 Runtime，防止后台残留。

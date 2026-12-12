@@ -38,21 +38,36 @@ def analysis_response(
     )
 
 
+def component_response(response, component):
+    return ModelResponse(
+        tool_calls=[
+            ToolCall(
+                "private-" + component,
+                "kaki_intent_build" if component == "intent" else "kaki_query_build",
+                response.tool_calls[0].arguments[component],
+            )
+        ]
+    )
+
+
 @pytest.mark.parametrize("intent_strategy", ["rules", "llm", "hybrid"])
 @pytest.mark.parametrize("rewrite_strategy", ["local", "llm", "hybrid"])
-async def test_independent_strategies_share_one_attempt(config, intent_strategy, rewrite_strategy):
+async def test_independent_strategies_use_separate_model_calls(config, intent_strategy, rewrite_strategy):
     config.understanding.enabled = True
     config.understanding.intent.strategy = intent_strategy
     config.understanding.rewrite.strategy = rewrite_strategy
-    model = ScriptedProvider(analysis_response())
+    wanted = [
+        name
+        for name, strategy in [("intent", intent_strategy), ("rewrite", rewrite_strategy)]
+        if strategy == "llm"
+    ]
+    model = ScriptedProvider(*(component_response(analysis_response(), name) for name in wanted))
     service = UnderstandingService(config, model)
     user = Message("user", "解释超时", id=1, turn_id="turn")
     result = await service.prepare(user, [])
-    expected = intent_strategy == "llm" or rewrite_strategy == "llm"
-    assert len(model.calls) == int(expected)
-    if expected:
-        assert model.calls[0][2]["max_attempts"] == 1
-        assert model.calls[0][2]["kind"] == "understanding"
+    assert len(model.calls) == len(wanted)
+    assert all(call[2]["max_attempts"] == 1 for call in model.calls)
+    assert [call[2]["kind"] for call in model.calls] == ["understanding." + name for name in wanted]
     assert result.original_text == user.content
     assert result.strategy["intent"] == ("llm" if intent_strategy == "llm" else "rules")
     assert result.strategy["rewrite"] == ("llm" if rewrite_strategy == "llm" else "local")
@@ -63,15 +78,15 @@ async def test_timeout_falls_back_without_second_attempt_and_cancel_propagates(c
     config.understanding.enabled = True
     config.understanding.intent.strategy = "llm"
     config.understanding.llm.timeout_seconds = 0.02
-    model = ScriptedProvider(analysis_response())
+    model = ScriptedProvider(component_response(analysis_response(), "intent"))
     model.block = asyncio.Event()
     service = UnderstandingService(config, model)
-    result = await service.prepare(Message("user", "解释超时"), [])
+    result = await service.prepare(Message("user", "解释超时", id=1, turn_id="first"), [])
     assert result.fallback == "timeout" and len(model.calls) == 1
     assert result.strategy["intent"] == "rules"
     config.understanding.llm.timeout_seconds = 10
     model.entered.clear()
-    task = asyncio.create_task(service.prepare(Message("user", "解释超时"), []))
+    task = asyncio.create_task(service.prepare(Message("user", "解释超时", id=2, turn_id="second"), []))
     await asyncio.wait_for(model.entered.wait(), 2)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -82,12 +97,15 @@ async def test_invalid_evidence_only_falls_back_rewrite(config):
     config.understanding.enabled = True
     config.understanding.intent.strategy = "llm"
     config.understanding.rewrite.strategy = "llm"
-    model = ScriptedProvider(analysis_response(source_ids=[999]))
+    model = ScriptedProvider(
+        component_response(analysis_response(), "intent"),
+        component_response(analysis_response(source_ids=[999]), "rewrite"),
+    )
     result = await UnderstandingService(config, model).prepare(Message("user", "解释超时"), [])
     assert result.strategy["intent"] == "llm"
     assert result.strategy["rewrite"] == "local"
     assert result.fallback == "rewrite_invalid"
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
 
 
 @pytest.mark.parametrize(
@@ -98,7 +116,8 @@ async def test_model_cannot_drop_constraints_identifiers_numbers(config, origina
     config.understanding.enabled = True
     config.understanding.rewrite.strategy = "llm"
     result = await UnderstandingService(
-        config, ScriptedProvider(analysis_response(original, standalone=rewritten))
+        config,
+        ScriptedProvider(component_response(analysis_response(original, standalone=rewritten), "rewrite")),
     ).prepare(Message("user", original), [])
     assert result.fallback == "rewrite_invalid"
     assert result.rewrite.standalone_query == original
@@ -193,7 +212,11 @@ async def test_clarification_same_turn_raw_input_preserved_and_single_model_budg
     config.understanding.rewrite.strategy = "llm"
     response = analysis_response("修改它")
     response.tool_calls[0].arguments["rewrite"]["unresolved"] = ["请提供文件路径"]
-    p = ScriptedProvider(response, ModelResponse(text="明确目标为a.py"))
+    p = ScriptedProvider(
+        component_response(response, "intent"),
+        component_response(response, "rewrite"),
+        ModelResponse(text="明确目标为a.py"),
+    )
     rt = Runtime(workspace, config, provider=p)
 
     async def answer(event):
@@ -209,7 +232,7 @@ async def test_clarification_same_turn_raw_input_preserved_and_single_model_budg
         messages = await rt.store.run("messages", rt.session_id)
         assert [m.content for m in messages if m.role == "user"] == ["修改它", "a.py中的double函数"]
         assert len({m.turn_id for m in messages}) == 1
-        assert [c[2]["kind"] for c in p.calls] == ["understanding", "main"]
+        assert [c[2]["kind"] for c in p.calls] == ["understanding.intent", "understanding.rewrite", "main"]
         assert [m.content for m in p.calls[-1][0] if m.role == "user"] == ["修改它", "a.py中的double函数"]
     finally:
         await rt.close()
@@ -298,7 +321,7 @@ async def test_model_intent_does_not_grant_write_permission(workspace, config):
     analysis = analysis_response("看看项目")
     analysis.tool_calls[0].arguments["intent"]["actions"] = ["edit"]
     p = ScriptedProvider(
-        analysis,
+        component_response(analysis, "intent"),
         ModelResponse(
             tool_calls=[ToolCall("w", "kaki_write_file", {"path": "x.txt", "content": "not authorized"})]
         ),

@@ -172,6 +172,7 @@ class AppServer:
                 "version": __version__,
                 "model": self.controller.config.agents.defaults.model,
                 "default_session_permission_mode": self.controller.config.permissions.new_session_mode,
+                "session_isolation": self.controller.config.runtime.session_isolation,
                 "closing": self.closing,
                 "seq": self.controller.seq,
             }
@@ -184,7 +185,7 @@ class AppServer:
         return web.json_response(
             {
                 "workspace_id": e.runtime.workspace.id,
-                "path": str(e.runtime.workspace.root),
+                "path": str(e.runtime.workspace.project_root),
                 "session_id": e.session,
             }
         )

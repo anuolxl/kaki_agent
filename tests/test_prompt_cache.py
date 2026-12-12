@@ -33,7 +33,7 @@ async def provider(config, responses, requests, records=None, namespace="test"):
 
     async def handle(request):
         requests.append(json.loads(request.content))
-        value = responses.pop(0)
+        value = responses(requests[-1]) if callable(responses) else responses.pop(0)
         if isinstance(value, httpx.Response):
             return value
         event = {
@@ -95,7 +95,9 @@ def test_schema_order_is_canonical_but_opaque_native_items_are_exact():
     assert message.native_items is native
 
 
-@pytest.mark.parametrize("kind", ["main", "understanding", "curator", "finalize"])
+@pytest.mark.parametrize(
+    "kind", ["main", "understanding", "understanding.intent", "understanding.rewrite", "curator", "finalize"]
+)
 async def test_every_request_family_uses_cached_developer_prefix_and_key(config, kind):
     requests, records = [], []
     p = await provider(config, [output(), output()], requests, records)
@@ -347,26 +349,30 @@ async def test_preflight_clarification_is_present_from_first_wire_request(worksp
     config.understanding.intent.strategy = "llm"
     config.understanding.rewrite.strategy = "llm"
 
-    def analysis(text, unresolved):
-        data = {
-            "intent": Intent(domain="coding", actions=["explain"]).model_dump(),
-            "rewrite": QueryPlan(standalone_query=text, unresolved=unresolved).model_dump(),
-        }
+    def analysis(text, unresolved, component):
+        data = (
+            Intent(domain="coding", actions=["explain"]).model_dump()
+            if component == "intent"
+            else QueryPlan(standalone_query=text, unresolved=unresolved).model_dump()
+        )
         return [
             {
                 "type": "function_call",
-                "call_id": "understanding",
-                "name": "kaki_understanding_build",
+                "call_id": component,
+                "name": "kaki_intent_build" if component == "intent" else "kaki_query_build",
                 "arguments": json.dumps(data, ensure_ascii=False),
             }
         ]
 
     (workspace.root / "code.txt").write_text("source")
     requests = []
-    p = await provider(
-        config,
-        [
-            analysis("修改它", ["请提供目标"]),
+    responses = {
+        "kaki_intent_build": [analysis("修改它", [], "intent"), analysis("解释当前目标", [], "intent")],
+        "kaki_query_build": [
+            analysis("修改它", ["请提供目标"], "rewrite"),
+            analysis("解释当前目标", [], "rewrite"),
+        ],
+        "main": [
             [
                 {
                     "type": "function_call",
@@ -376,9 +382,14 @@ async def test_preflight_clarification_is_present_from_first_wire_request(worksp
                 }
             ],
             output("目标已明确"),
-            analysis("解释当前目标", []),
             output("解释完成"),
         ],
+    }
+    p = await provider(
+        config,
+        lambda request: responses[
+            request["tools"][0]["name"] if len(request.get("tools", [])) == 1 else "main"
+        ].pop(0),
         requests,
     )
     rt = Runtime(workspace, config, provider=p)

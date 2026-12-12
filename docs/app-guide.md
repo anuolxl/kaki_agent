@@ -2,7 +2,7 @@
 
 Kaki 现在默认打开一个简易的本机 App。左侧选择工作区和会话，右侧对话；底部多行输入，顶部持续显示本轮状态。已有 Python Agent 内核与 Right Code 配置继续使用。当前不是完整 Codex App 的功能复刻，暂未提供代码差异编辑器和图形化文件恢复审批。
 
-v0.3 新增意图识别、Query改写与操作授权。当前机制、配置切换和逐步操作见[任务理解与权限指南](understanding-guide.md)。默认hybrid、额外模型尝试最多一次、10秒超时回退；有关键歧义默认询问，权限明确的任务不重复授权。
+v0.3 新增意图识别、Query改写与操作授权。当前机制、配置切换和逐步操作见[任务理解与权限指南](understanding-guide.md)。当前默认hybrid，两组件分别调用模型，各自最多3次尝试，单次默认10秒超时后可重试；有关键歧义默认询问，权限明确的任务不重复授权。
 
 学习 SQLite、源码阅读顺序和请求从启动到结束的详细过程，见 [源码阅读指南](source-reading-guide.md)。该指南第01节单独精读TUI，第02节单独精读App，第03节合并公共内核，第04节对照差异，第05节查询日志与验证。
 
@@ -52,9 +52,37 @@ kaki-agent -C /path/to/repo tui
 1. 选择工作区，点“新建会话”（⌘N / Ctrl+N）。同一工作区可以保留多个独立上下文。
 2. 在底部输入任务，Enter 发送，Shift+Enter 换行。中文输入法组合期间按 Enter 不会误发送。
 3. 查看流式回答。工具会显示名称、执行中/成功/失败，可展开参数和结果摘要。
-4. 顶部变成“本轮已完成，可以继续提问”后继续追问。同一项目有其他会话正在运行时可以浏览，但需等其结束或停止后再提交。
+4. 顶部变成“本轮已完成，可以继续提问”后继续追问。默认独立worktree模式下，同一项目的其它会话可同时提交任务；本会话须等本轮结束或停止后再提交。
 5. 标题右侧“…”可以重命名、归档或恢复。归档只隐藏会话，不删除消息、快照或代码；侧栏“查看归档”可找回。
 6. 关掉再打开 App，历史从 SQLite 恢复。意外中断的工具如果结果未知，会明确记为 UNKNOWN；不会自动重放 Shell 或网络操作。
+
+### 同一工作区并行处理任务（v0.7）
+
+在同一项目中创建会话A和B，分别发送任务；无需等待另一个会话完成。侧栏各自显示进度，切换会话不会换走后台的执行对象。停止/回答/授权只作用于当前会话；删除工作区前必须让所有会话结束或停止。
+
+每个会话第一次执行时准备独立Git worktree与分支，使用源仓库当时的commit和允许的未提交文件作为基线。此后始终在该目录继续，不会随着源目录或其它会话的编辑自动变化。App状态条下方显示实际执行目录和初始分支；查看当前分支仍以该目录的git status为准。
+
+**代码修改保存在会话目录，不会自动写回-C指定的源目录。** 原仓库的文件、HEAD与暂存区保留。TUI可输入`/workspace`查看路径；不同终端创建不同会话也使用各自的执行目录。
+
+先在App显示的目录检查修改：
+
+```bash
+# 把下面路径替换为App显示的会话执行目录
+ git -C /path/to/session-worktree status --short
+ git -C /path/to/session-worktree diff
+```
+
+确认后可让该会话提交并准备独立分支MR；或在确认无冲突后，手工精确提交并cherry-pick到源工作树。以下路径、文件名和COMMIT_SHA需替换：
+
+```bash
+ git -C /path/to/session-worktree add -- path/to/changed_file.py
+ git -C /path/to/session-worktree commit -m "Implement requested change"
+ git -C /path/to/source-repository cherry-pick COMMIT_SHA
+```
+
+默认隔离配置为`{"runtime":{"sessionIsolation":"worktree"}}`。`shared`兼容模式保留旧的同项目单任务限制。项目显式长期记忆和可信规则仍可共享；浏览器、快照和workflow输出各自独立。忽略的venv/node_modules不自动复制，测试依赖按仓库规则在执行目录准备。
+
+准备过程被取消或失败时，初始化目录保留；重试会建立新目录而不强制删除旧内容。已经ready的目录若丢失，不会自动重建并假装历史改动仍存在。不要手工删除正在使用的worktree；清理前先结束任务、检查/提交修改并归档会话，再按Git的普通worktree remove流程处理。
 
 ### 删除无效或不再使用的工作区（v0.6.5）
 
@@ -164,7 +192,7 @@ kaki-agent -C /path/to/repo tui
 - `~/.kaki/projects/<项目名>-<路径hash>/kaki.sqlite3`：完整会话、工具、Turn、记忆和窗口状态。
 - 同项目状态目录的 archives/artifacts/checkpoints/browser-profile：原文归档、大输出、独立 Git 快照、浏览器独立会话。
 
-第一次打开v1/v2/v3数据库先自动一致备份，再升级至schema4，保留会话、归档和decisions，补齐会话授权字段。原始历史不清空；回滚旧程序必须使用匹配的备份，不能直接降级写v4。不要删除数据库来解决认证失败，密钥与历史是不同状态。
+第一次打开v1/v2/v3/v4数据库先自动一致备份，再升级至schema5，保留会话、归档和decisions，补齐会话授权字段。原始历史不清空；回滚旧程序必须使用匹配的备份，不能直接降级写v5。不要删除数据库来解决认证失败，密钥与历史是不同状态。
 
 ## 6. 常见问题与验证
 
@@ -210,3 +238,20 @@ kaki-agent -C /path/to/repo doctor --probe
 默认同一工具与相同JSON参数连续允许3次，第4次在执行前结束本轮，状态interrupted，原因repeated_tool_calls。调用ID、JSON键顺序不影响比较；改变参数或工具会重新计数。此前操作、测试和日志保留，App/TUI继续可用，可以调整任务后提交新Turn；不会自动撤销文件，也不会额外调用模型总结。
 
 在现有配置的agents.defaults中设置maxRepeatedToolCalls，0表示关闭，1–200表示允许连续次数。只读轮询profile可由本地配置设置allowRepeatedCalls=true，且capability必须为external.read；它仍受原权限、超时与主循环上限控制。修改配置后重启已有进程。不是所有工具失败或所有无进展场景都会触发，A-B交替调用仍由既有主循环预算约束。
+
+
+## 意图识别与Query改写的独立LLM额度（v0.7）
+
+需要模型增强时，两组件分别请求，可同时运行；默认各3次，包含首次调用与最多2次重试。一项成功后另一项失败只重试失败项，不借用另一项额度，不与主loop或其它会话共用计数。hybrid遇到简单输入仍可完全使用本地策略，不强制多发请求。
+
+```json
+{
+  "understanding": {
+    "intent": {"strategy": "hybrid", "llm": {"maxAttempts": 3}},
+    "rewrite": {"strategy": "hybrid", "llm": {"maxAttempts": 3}},
+    "llm": {"timeoutSeconds": 10, "retryDelaySeconds": 0.25}
+  }
+}
+```
+
+网络/上游错误、超时和无效结构在本组件额度内重试，最终失败回退本地，取消不再重试。认证失败直接报告/回退，不重复撞同一密钥。`understanding.completed`事件中可查`llm_attempts`、`fallbacks`及`strategy.quotas`；model_calls按`understanding.intent`和`understanding.rewrite`独立记账。两个组件都耗尽时最多6次私有模型尝试，主loop仍使用自己的循环预算。

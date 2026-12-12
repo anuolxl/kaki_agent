@@ -222,7 +222,7 @@ class DevelopmentTools:
     def expand(self, text):
         # 仅替换两种明确占位符，不做 Shell 展开或任意 Python 格式化。
         return text.replace("{workspace}", str(self.workspace.root)).replace(
-            "{state}", str(self.workspace.state)
+            "{state}", str(self.workspace.runtime_state)
         )
 
     def command(self, name):
@@ -289,12 +289,13 @@ class DevelopmentTools:
                         raise KakiError("文件选项必须使用独立的路径参数")
                     p = self.command_path(values[i + 1])
                     if flag in profile.write_flags:
-                        if not p.is_relative_to(self.workspace.state / "workflows"):
+                        if not p.is_relative_to(self.workspace.runtime_state / "workflows"):
                             raise KakiError("workflow输出只能写入当前项目state/workflows")
                         writes.append(p)
                     elif not (
                         p.is_relative_to(self.workspace.state / "artifacts")
                         or p.is_relative_to(self.workspace.state / "workflows")
+                        or p.is_relative_to(self.workspace.runtime_state / "workflows")
                         or p.is_relative_to(self.workspace.root)
                     ):
                         raise KakiError("workflow输入不在当前项目或产物目录")
@@ -494,7 +495,7 @@ class DevelopmentTools:
                 )
             )
         receipt = (
-            self.workspace.state
+            self.workspace.runtime_state
             / "workflows"
             / "mr"
             / (digest([host, repo, state["branch"], base]) + ".json")

@@ -7,9 +7,12 @@ const $ = id => document.getElementById(id);
 // connected/socket/retry 管传输，closed/closing 管退出；断线只会产生 unknown。
 // sending 仅防本地连点；refreshAgain/refreshTask 合并刷新并拒绝跨视图迟到响应。
 const state = {wid:null, sid:null, path:null, detail:null, sessions:[], projects:[], connected:false, closed:false, closing:false,
-  archived:false, sending:false, refreshAgain:false, refreshTask:null, socket:null, retry:null, removeTarget:null, removing:false, projectsSeq:-1, defaultSessionPermission:'full_access'};
+  archived:false, pendingRequests:new Set(), composerDrafts:new Map(), composerKey:null, refreshAgain:false, refreshTask:null, socket:null, retry:null, removeTarget:null, removing:false, projectsSeq:-1, defaultSessionPermission:'full_access', sessionIsolation:'worktree'};
 const el = (tag, cls, text) => {const node=document.createElement(tag); if(cls)node.className=cls; if(text!==undefined)node.textContent=text; return node;};
 
+// 输入草稿与HTTP占用也按会话保存，迟到的A请求不能清空或禁用B的输入。
+const inputKey = () => `${state.wid}/${state.sid}`;
+const isSending = () => state.pendingRequests.has(inputKey());
 // 同源 HTTP 包装；这里的 Cookie 属于本机 UI，不接触模型 API Key。
 async function api(path, options={}) {
   const response=await fetch(path,{...options,credentials:'same-origin',headers:{'Content-Type':'application/json','X-Kaki-Client':'1'},
@@ -25,10 +28,10 @@ function timeLabel(value){return value?new Date(value).toLocaleTimeString('zh-CN
 
 // 读取导航与模型显示信息，项目列表不表示所有 Engine 已初始化。
 async function loadProjects(){
-  const info=await api('/api/state');if(info.seq<state.projectsSeq)return info;state.projectsSeq=info.seq;state.projects=info.projects;state.defaultSessionPermission=info.default_session_permission_mode||'full_access';$('model').textContent=info.model.replace(/^openai\//,'');
+  const info=await api('/api/state');if(info.seq<state.projectsSeq)return info;state.projectsSeq=info.seq;state.projects=info.projects;state.defaultSessionPermission=info.default_session_permission_mode||'full_access';state.sessionIsolation=info.session_isolation||'shared';$('model').textContent=info.model.replace(/^openai\//,'');
   // 其他窗口也可能移除当前项目；清空视图，不能继续用失效的 wid/sid 发送请求。
   if(state.path&&!state.projects.some(project=>project.path===state.path)){
-    state.wid=state.sid=state.path=state.detail=null;state.sessions=[];state.archived=false;
+    state.wid=state.sid=state.path=state.detail=null;state.sessions=[];state.archived=false;state.composerKey=null;
     $('new-session-dialog').close();$('session-dialog').close();
     $('prompt').value='';$('project-title').textContent='Kaki';$('project-title').title='';$('session-title').textContent='新会话';
     clearError();renderSessions();renderTranscript();updateStatus();
@@ -70,10 +73,10 @@ async function loadSessions(){
 function renderSessions(){
   $('sessions').replaceChildren();
   for(const session of state.sessions){
-    const live=state.detail?.live;const running=live?.busy&&live.session_id===session.id;
+    const live=state.detail?.live;const running=session.busy||live?.busy&&live.session_id===session.id;
     const button=el('button',`session-row${session.id===state.sid?' selected':''}`);button.title=session.title;
     button.append(el('i',`dot ${running?'running':session.status||''}`));
-    const copy=el('div','session-copy');copy.append(el('div','session-name',session.title),el('div','session-preview',running?(live.label||'正在运行'):(session.preview||'开始新的对话')));
+    const copy=el('div','session-copy');copy.append(el('div','session-name',session.title),el('div','session-preview',running?(labels[session.phase]||live?.label||'正在运行'):(session.preview||'开始新的对话')));
     button.append(copy);button.onclick=()=>selectSession(session.id).catch(showError);$('sessions').append(button);
   }
   if(!state.sessions.length)$('sessions').append(el('div','empty-history',state.archived?'没有归档会话':'还没有会话'));
@@ -90,7 +93,8 @@ async function openWorkspace(path){
 window.kakiOpenWorkspace = path => openWorkspace(path).catch(showError);
 // 只切换浏览视图，后台执行中的 Runtime 会话不能因此被切走。
 async function selectSession(identity){
-  state.sid=identity;state.detail=null;$('prompt').value='';clearError();renderSessions();
+  if(state.composerKey)state.composerDrafts.set(state.composerKey,$('prompt').value);
+  state.sid=identity;state.detail=null;state.composerKey=inputKey();$('prompt').value=state.composerDrafts.get(state.composerKey)||'';clearError();renderSessions();
   if(identity)await refresh();else{renderTranscript();updateStatus();}
 }
 // 合并并发刷新请求；返回时再次校验 wid/sid，避免旧 HTTP 响应覆盖新选择。
@@ -171,12 +175,15 @@ function updateStatus(){
   $('status-strip').className=`status-strip ${status.phase}`;$('status-text').textContent=status.label;
   $('status-symbol').className=status.busy?'spin':'status-symbol';
   $('status-symbol').textContent=status.busy?'':status.phase==='completed'?'✓':status.phase==='failed'?'!':status.phase==='cancelled'?'■':'○';
-  $('send').disabled=!status.canSend||state.sending;$('prompt').disabled=!state.wid||state.closed||!!state.detail?.session.archived;
+  $('send').disabled=!status.canSend||isSending();$('prompt').disabled=!state.wid||state.closed||!!state.detail?.session.archived;
   $('send').textContent=status.question?'↵':'↑';$('send').ariaLabel=status.question?'回答问题':'发送任务';
-  $('stop-task').hidden=!status.canStop;$('stop-task').disabled=state.sending;
+  $('stop-task').hidden=!status.canStop;$('stop-task').disabled=isSending();
   $('session-menu').disabled=!state.sid;$('new-chat').disabled=!state.wid||!state.connected||state.closed;
   $('permission-mode').hidden=!state.detail;
   $('permission-mode').textContent=state.detail?.session.permission_mode==='full_access'?'完全授权':'按需确认';
+  const execution=state.detail?.execution;
+  $('execution-location').hidden=!execution?.path;
+  $('execution-location').textContent=execution?.path?(execution.status==='ready'?`会话执行目录：${execution.path} · 初始分支：${execution.branch} · 修改保留在本会话工作树`:`会话目录准备${execution.status==='failed'?'失败，目录记录已保留':'中'}：${execution.path}`):'';
   $('jump-running').hidden=!status.otherRunning;
   $('composer-hint').textContent=status.question?'回答当前问题 · Enter 发送':status.otherRunning?'同一仓库的另一会话正在运行':status.busy?'任务仍在执行；需要结束时点“停止本轮”':'Enter 发送 · Shift+Enter 换行';
   $('connection').className=state.connected&&!state.closed?'':'offline';
@@ -195,18 +202,20 @@ function updateElapsed(){
 }
 // 待确认时发送 answer，否则生成幂等 request_id 接单；真正授权仍由后端校验。
 async function sendText(text){
-  const status=statusFor(state.detail,state.connected,state.closed,state.closing);if(!status.canSend||!text.trim()||state.sending)return;
-  state.sending=true;clearError();updateStatus();
+  const status=statusFor(state.detail,state.connected,state.closed,state.closing);if(!status.canSend||!text.trim()||isSending())return;
+  const key=inputKey(), draft=$('prompt').value;state.pendingRequests.add(key);clearError();updateStatus();
   try{
     if(status.question)await api(route('/answer'),{method:'POST',body:{question_id:status.question.id,text}});
     else await api(route('/send'),{method:'POST',body:{text,request_id:crypto.randomUUID()}});
-    $('prompt').value='';await refresh();
-  }finally{state.sending=false;updateStatus();}
+    if(inputKey()===key&&$('prompt').value===draft)$('prompt').value='';
+    if(state.composerDrafts.get(key)===draft)state.composerDrafts.delete(key);
+    if(inputKey()===key)await refresh();
+  }finally{state.pendingRequests.delete(key);updateStatus();}
 }
 // 停止当前 Turn 后等待服务器收尾；本机 App 进程保持运行。
 async function stopTask(){
-  if(state.sending)return;state.sending=true;updateStatus();
-  try{await api(route('/stop'),{method:'POST',body:{}});await refresh();}finally{state.sending=false;updateStatus();}
+  if(isSending())return;const key=inputKey();state.pendingRequests.add(key);updateStatus();
+  try{await api(route('/stop'),{method:'POST',body:{}});if(inputKey()===key)await refresh();}finally{state.pendingRequests.delete(key);updateStatus();}
 }
 // 新建导航会话，不直接创建新模型循环；真正发任务时才切执行会话。
 async function newSession(){
@@ -238,7 +247,7 @@ function connect(){
     const data=JSON.parse(event.data);
     if(data.type==='connected'){state.connected=true;clearError();updateStatus();loadProjects().then(loadSessions).then(refresh).catch(showError);return;}
     if(data.type==='app.closing'||data.type==='app.closed'){state.closed=true;state.closing=true;updateStatus();renderProjects();return;}
-    if(data.type==='projects.changed'){loadProjects().then(loadSessions).catch(showError);return;}
+    if(data.type==='projects.changed'){loadProjects().then(loadSessions).then(refresh).catch(showError);return;}
     if(data.type==='resync'){loadProjects().then(loadSessions).then(refresh).catch(showError);return;}
     if(data.type==='navigate'){
       const project=state.projects.find(p=>p.workspace_id===data.workspace_id);
@@ -246,13 +255,18 @@ function connect(){
       else loadProjects().then(()=>{const p=state.projects.find(p=>p.workspace_id===data.workspace_id);if(p)return openWorkspace(p.path);}).catch(showError);
       return;
     }
-    if(data.type==='workspace.changed'&&data.workspace_id===state.wid){
+    if(data.type==='workspace.changed'&&data.workspace_id===state.wid&&(state.sessionIsolation==='shared'||data.live?.session_id===state.sid)){
       if(state.detail)state.detail.live=data.live;
       renderLive();updateStatus();renderSessions();if(data.reload)refresh().catch(showError);
     }
     if(data.type==='workspace.changed'){
       const project=state.projects.find(p=>p.workspace_id===data.workspace_id);
-      if(project){project.busy=!!data.live?.busy;renderProjects();}
+      if(project){project.busy=data.project_busy??!!data.live?.busy;renderProjects();}
+      if(data.workspace_id===state.wid){
+        const session=state.sessions.find(s=>s.id===data.live?.session_id);
+        if(session){session.busy=!!data.live.busy;session.phase=data.live.phase;renderSessions();}
+        if(data.reload&&data.live?.session_id!==state.sid)loadSessions().catch(showError);
+      }
     }
   };
   // 网络中断只重连，不重发用户任务或已执行工具；幂等和恢复由内核负责。

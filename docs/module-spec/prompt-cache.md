@@ -47,7 +47,8 @@ SQLite stays schema3: only new event payloads/context JSON and diagnostic metada
 | Request family | Stable prefix | Changing suffix and scope |
 |---|---|---|
 | main | model + permitted schema catalog + identity/policy developer message | exact saved history, current task frame/user and appended complete exchanges; scope=session |
-| understanding | JointAnalysis schema + constant INSTRUCTION developer message | real current task + bounded user/assistant evidence; scope=Turn, one extra inference budget unchanged |
+| understanding.intent | Intent schema + constant intent instruction | real task/history and append-only repair hints; scope=Turn; independent max 3 attempts |
+| understanding.rewrite | QueryPlan schema + constant rewrite instruction | real task/history and append-only repair hints; scope=Turn; independent max 3 attempts |
 | curator | fixed private context tool catalog + constant Curator developer instruction | bounded manifest/request/working state and appended private tool results; scope=Turn |
 | finalize | **same as main** | appended finalization instruction; tool_choice=none; same session and cache key |
 

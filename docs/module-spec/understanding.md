@@ -4,14 +4,14 @@ audience: seeker
 owner: kaki-agent
 status: active
 ---
-# 任务理解、权限与人类决策契约（v0.3）
+# 任务理解、权限与人类决策契约（v0.7）
 
 入口形态：本地CLI/TUI/App，共用Runtime。模块源码：`src/kaki/understanding/`、`permissions.py`、`decisions.py`；调用方Runtime、AgentLoop、ContextEngine和ToolRegistry。操作与实现讲解见[指南](../understanding-guide.md)。不引入额外Agent、服务、embedding模型或向量数据库。
 
 ## 职责与顺序
 
 1. Store.accept_turn原样保存当前user Message，创建Turn。
-2. UnderstandingService.prepare(user,history)先本地分析；必要时通过同一个RightCodeProvider做一次私有联合推理。
+2. UnderstandingService.prepare(user,history)先本地分析；必要时分别通过RightCodeProvider做意图/改写私有推理，两者并行且预算独立。
 3. 校验来源、关键标识符、数字/单位和禁止写入约束；允许intent成功而rewrite单独回退。默认有关键歧义才由DecisionService询问。
 4. 用户澄清追加真实user Message，仍属于原Turn；refine仅用本地策略，不重新获得模型调用预算。
 5. RequestContext进入ContextEngine：保留原始user，派生提示进入system；检索按原文优先的加权RRF融合。
@@ -26,16 +26,20 @@ status: active
 
 | 模型及路径 | 字段、默认与约束 |
 |---|---|
-| IntentOptions，understanding.intent | strategy=hybrid；rules/llm/hybrid |
-| RewriteOptions，understanding.rewrite | strategy=hybrid；local/llm/hybrid；targets=[skills,history,memory,code]；maxQueriesPerTarget=2，范围1–2（含原文） |
-| UnderstandingModelOptions，understanding.llm | model=null继承主模型；timeoutSeconds=10，范围(0,60]；maxExtraCallsPerTurn=1、maxAttempts=1固定；inputTokens=4096，范围512–8192；outputTokens=1024，范围256–2048 |
+| IntentOptions，understanding.intent | strategy=hybrid；rules/llm/hybrid；llm为本组件参数覆盖 |
+| RewriteOptions，understanding.rewrite | strategy=hybrid；local/llm/hybrid；llm为本组件参数覆盖；targets=[skills,history,memory,code]；maxQueriesPerTarget=2，范围1–2（含原文） |
+| UnderstandingModelOptions，understanding.llm | model=null继承主模型；timeoutSeconds=10，范围(0,60]；maxAttempts=3（1–20），仅为每组件的默认值；retryDelaySeconds=0.25（0–5）；inputTokens=4096，范围512–8192；outputTokens=1024，范围256–2048 |
 | AmbiguityOptions，understanding.ambiguity | policy=ask，支持model_decide；maxPreflightRounds=2，范围1–3；onUnresolved=interrupt固定 |
 | UnderstandingOptions | enabled=true；四个子模型按上述默认构造 |
 | PermissionOptions，permissions | mode=task_scoped，支持ask/read_only；defaultDecision=ask，支持deny；grantScopes=[once,turn]；两个子模型如下 |
 | ShellPermissions，permissions.shell | mode=structured_only、unknownCommand=deny固定 |
 | McpPermissions，permissions.mcp | unknownTool=ask，支持deny |
 
-hybrid触发条件是当前实现的保守规则：检测到指代/继续类词、两个以上动作或unknown域。没有概率置信度。两个组件独立决定是否请求模型，但一轮只共享一次联合网络尝试；`rules+llm`也只有改写消费模型结果。模型失败/超时/截断/不合法输出回退，不做第二次修复推理。取消向上抛，不当成普通超时。
+hybrid触发条件保留：指代/继续类词、两个以上动作或unknown域；两组件独立决定是否请求模型。各自的 `intent.llm` / `rewrite.llm` 可覆盖 model、timeoutSeconds、maxAttempts、inputTokens、outputTokens；未覆盖项继承understanding.llm默认参数。共同默认参数不是共享计数器。
+
+默认意图最多3次、改写最多3次，包含首调与重试；两者都需要且都失败时最多6次实际尝试。一项成功不重跑，另一项的失败不借用其额度。超时、网络/限流/上游错误、输出格式或来源约束失败均在本组件剩余额度内重试；认证失败直接回退，取消结束两个在途请求。每次Provider.complete显式max_attempts=1，SDK重试为0，避免隐藏倍增。单次超时默认10秒；两组件并行，等待上限约为较慢一项的尝试总和（另加退避），不再是全阶段仅10秒。
+
+旧 `understanding.llm.maxExtraCallsPerTurn` 在读取时迁移为各组件默认maxAttempts，并从保存格式移除。新配置请显式设置 `intent.llm.maxAttempts=3`、`rewrite.llm.maxAttempts=3`。额度归单个Runtime/Session/Turn所有；重复prepare不重新领额度，refine仍用本地澄清策略，不重置次数。
 
 ## 数据结构与构造点
 
@@ -43,8 +47,8 @@ hybrid触发条件是当前实现的保守规则：检测到指代/继续类词�
 |---|---|---|
 | Intent（Pydantic） | domain=unknown，coding/general/mixed/unknown；actions=[]，最多6个explain/locate/review/edit/plan_tests/run_tests | local_analysis或模型intent解析；用于提示和可观测性，不能授权 |
 | QueryPlan（Pydantic） | standalone_query=''≤8000字符；queries={}，只允许四种target；source_ids=[]≤20；unresolved=[]≤5 | 本地/模型构造；模型后经validate_rewrite；本地检索和默认澄清消费 |
-| JointAnalysis（Pydantic） | intent、rewrite必填；extra=forbid | 生成私有kaki_understanding_build函数Schema，消费后不进入业务tool_runs |
-| RequestContext（dataclass） | original_text、original_message_id、intent、rewrite必填；clarifications=[]；strategy={}；fallback=null | prepare构造，Runtime补真实澄清，AgentLoop/ContextEngine/工具消费；human_text只组合实际人类输入 |
+| 私有函数Schema | kaki_intent_build仅Intent；kaki_query_build仅QueryPlan；required字段与宿主校验一致 | 分别返回和校验，不注册为工作区工具，也不共享调用 |
+| RequestContext（dataclass） | original_text、original_message_id、intent、rewrite必填；clarifications=[]；strategy={}；fallback=null；llm_attempts={}；fallbacks={} | prepare构造，Runtime补真实澄清，AgentLoop/ContextEngine/工具消费；human_text只组合实际人类输入 |
 | PreparedOperation（frozen dataclass） | name、capability、resource、fingerprint必填；argv=()；file_state=null | PermissionService.prepare构造；resource规范路径/站点，fingerprint为规范参数JSON的SHA256；文件写入记录现有内容SHA256或missing，授权/快照后重算 |
 | ToolResult新增字段 | executed=True、denied=False、decision_id=null | 默认兼容旧工具构造；预检未执行/权限拒绝设false；执行后可关联q_，Store和UI保存/消费 |
 | Runtime.question（dict） | id/future/kind/question/options/operation/session_id/turn_id | DecisionService.request构造；Future只在内存；Engine.live去掉Future |
@@ -54,8 +58,9 @@ RequestContext.prompt不覆盖Message.content；metadata保存策略、校验回
 
 ## 模型接口与预算
 
-Provider.complete新增max_attempts=4，主loop保留有限重试；理解调用显式传1，SDK仍max_retries=0。每次实际尝试独立llm_记录，kind=understanding；Store.usage动态按kind累计，不混为主loop迭代次数。无全局理解缓存，每Turn的联合结果复用。
+Provider.complete的主loop保留max_attempts=4；理解组件每次调用显式传1，外层控制本组件的重试与单次超时。实际记录kind=understanding.intent / understanding.rewrite，分别累计调用/Token/失败状态；历史kind=understanding仍保留。RequestContext.metadata中的llm_attempts按组件给出累计次数，strategy.quotas含used/limit，fallbacks保留各自原因，fallback是兼容的合并摘要。无共享可借用额度；同一Right Code账号的供应商限流和账单仍是账号级资源，不因本机计数分离而变成独立账户。
 
+私有请求的指令和Schema各自稳定，以kind+Turn分开保护前缀；重试只追加不含原始异常/敏感输出的修复提示，并重验inputTokens。不会把失败响应或私有工具提议放进业务消息/工具执行循环。
 理解输入仅当前任务和本会话最近6条user/assistant证据（通常约3轮），历史总预算2048 tokens、单条最多700，再以完整wire输入及Schema做inputTokens门。超预算走本地，不裁掉当前原始任务以假装成功。主任务仍走ContextEngine原有窗口/Curator/最终预算门，默认65536窗口、8192输出。
 
 ## 检索接口与兼容
