@@ -15,6 +15,190 @@ def controller(config, provider):
 
 
 @pytest.mark.asyncio
+async def test_remove_workspace_preserves_files_history_and_restart(workspace, config):
+    import json
+
+    source = workspace.root / "keep.txt"
+    source.write_bytes(b"user code\r\n")
+    artifact = workspace.state / "keep-artifact.txt"
+    artifact.write_bytes(b"saved evidence")
+    app = controller(config, ScriptedProvider(ModelResponse(text="saved answer")))
+    try:
+        engine = await app.open_workspace(str(workspace.root))
+        sid = engine.session
+        await app.send(workspace.id, sid, "say hello")
+        await engine.task
+        await app.remove_workspace(str(workspace.root))
+        assert app.projects() == [] and workspace.id not in app.engines
+        assert engine.runtime.closed and engine.runtime.store.db is None
+        assert source.read_bytes() == b"user code\r\n" and artifact.read_bytes() == b"saved evidence"
+        assert (workspace.root / ".git").is_dir()
+        assert json.loads(app.registry.read_text())["paths"] == []
+    finally:
+        await app.close()
+    app = controller(config, ScriptedProvider())
+    try:
+        assert app.projects() == []  # 有效的空注册表不能从保留的 workspace.json 重新导入项目。
+        reopened = await app.open_workspace(str(workspace.root))
+        assert reopened.session == sid
+        assert (await app.detail(workspace.id, sid))["messages"][-1]["text"] == "saved answer"
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_remove_unopened_missing_path_without_git_resolution(workspace, config, monkeypatch):
+    app = controller(config, ScriptedProvider())
+    missing = str(workspace.root / "already-deleted")
+    app.paths = [missing]
+    app._save_paths()
+
+    def unexpected(*args):
+        raise AssertionError("removing a missing path must not resolve a Git workspace")
+
+    monkeypatch.setattr("kaki.app_controller.Workspace.resolve", unexpected)
+    try:
+        await app.remove_workspace(missing)
+        assert app.projects() == [] and not (workspace.root / "already-deleted").exists()
+        with pytest.raises(KakiError, match="不在列表"):
+            await app.remove_workspace(missing)
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_remove_busy_workspace_requires_completed_stop(workspace, config):
+    provider = ScriptedProvider(ModelResponse(text="later"))
+    provider.block = asyncio.Event()
+    app = controller(config, provider)
+    try:
+        engine = await app.open_workspace(str(workspace.root))
+        await app.send(workspace.id, engine.session, "wait")
+        await asyncio.wait_for(provider.entered.wait(), 5)
+        with pytest.raises(KakiError, match="任务正在运行"):
+            await app.remove_workspace(str(workspace.root))
+        assert app.projects()[0]["busy"] and not engine.runtime.closed
+        await app.stop(workspace.id, engine.session)
+        await app.remove_workspace(str(workspace.root))
+        assert app.projects() == []
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_remove_save_failure_keeps_navigation_and_can_reopen(workspace, config, monkeypatch):
+    app = controller(config, ScriptedProvider())
+    try:
+        engine = await app.open_workspace(str(workspace.root))
+        sid = engine.session
+        before = app.registry.read_bytes()
+        with monkeypatch.context() as patch:
+
+            def fail_save(*args):
+                raise OSError("read-only registry")
+
+            patch.setattr(app, "_save_paths", fail_save)
+            with pytest.raises(KakiError, match="未删除"):
+                await app.remove_workspace(str(workspace.root))
+        assert app.paths == [str(workspace.root)] and app.registry.read_bytes() == before
+        assert (await app.open_workspace(str(workspace.root))).session == sid
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_remove_close_failure_releases_database_and_keeps_path(workspace, config, monkeypatch):
+    provider = ScriptedProvider()
+    app = controller(config, provider)
+    try:
+        engine = await app.open_workspace(str(workspace.root))
+        with monkeypatch.context() as patch:
+
+            async def fail_close():
+                raise OSError("transport close failed")
+
+            patch.setattr(provider, "close", fail_close)
+            with pytest.raises(KakiError, match="未删除"):
+                await app.remove_workspace(str(workspace.root))
+        assert engine.runtime.store.db is None
+        assert app.paths == [str(workspace.root)]
+        assert (await app.open_workspace(str(workspace.root))).session == engine.session
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_send_waiting_for_lookup_cannot_start_after_removal(workspace, config, monkeypatch):
+    provider = ScriptedProvider()
+    app = controller(config, provider)
+    entered, release = asyncio.Event(), asyncio.Event()
+    pending = None
+    try:
+        engine = await app.open_workspace(str(workspace.root))
+        original = engine.runtime.store.run
+
+        async def delayed(operation, *args):
+            value = await original(operation, *args)
+            if operation == "session":
+                entered.set()
+                await release.wait()
+            return value
+
+        monkeypatch.setattr(engine.runtime.store, "run", delayed)
+        pending = asyncio.create_task(app.send(workspace.id, engine.session, "do not start"))
+        await asyncio.wait_for(entered.wait(), 5)
+        await app.remove_workspace(str(workspace.root))
+        release.set()
+        with pytest.raises(KakiError):
+            await pending
+        assert provider.calls == []
+    finally:
+        release.set()
+        if pending:
+            await asyncio.gather(pending, return_exceptions=True)
+        await app.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_request", [True, False])
+async def test_remove_is_owned_by_controller_during_disconnect_or_shutdown(
+    workspace, config, monkeypatch, cancel_request
+):
+    provider = ScriptedProvider()
+    app = controller(config, provider)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_close():
+        entered.set()
+        await release.wait()
+
+    await app.open_workspace(str(workspace.root))
+    monkeypatch.setattr(provider, "close", delayed_close)
+    request = asyncio.create_task(app.remove_workspace(str(workspace.root)))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        owned = app.removal_task
+        with pytest.raises(KakiError, match="删除工作区"):
+            await app.open_workspace(str(workspace.root))
+        if cancel_request:
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            release.set()
+            await asyncio.wait_for(owned, 5)
+        else:
+            closing = asyncio.create_task(app.close())
+            release.set()
+            await asyncio.wait_for(closing, 5)
+            await request
+        assert app.paths == [] and workspace.id not in app.engines
+    finally:
+        release.set()
+        await asyncio.gather(request, return_exceptions=True)
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_app_session_management_and_persistence(workspace, config):
     app = controller(config, ScriptedProvider(ModelResponse(text="hello")))
     try:

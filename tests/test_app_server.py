@@ -12,6 +12,53 @@ from kaki.types import ModelResponse
 
 
 @pytest.mark.asyncio
+async def test_remove_workspace_auth_validation_events_and_reopen(workspace, config):
+    app = AppController(config, runtime_factory=lambda w, c: Runtime(w, c, provider=ScriptedProvider()))
+    server = await AppServer(app, initial_path=workspace.root).start()
+    try:
+        async with httpx.AsyncClient(
+            base_url=server.origin, trust_env=False, follow_redirects=True
+        ) as client:
+            payload = {"path": str(workspace.root)}
+            assert (await client.request("DELETE", "/api/workspaces", json=payload)).status_code == 401
+            await client.get("/connect/" + server.secret)
+            initial = (await client.get("/api/state")).json()["initial"]
+            assert (await client.request("DELETE", "/api/workspaces", json=payload)).status_code == 403
+            bad = {"Origin": "https://evil.example", "X-Kaki-Client": "1"}
+            assert (
+                await client.request("DELETE", "/api/workspaces", json=payload, headers=bad)
+            ).status_code == 403
+            headers = {"Origin": server.origin, "X-Kaki-Client": "1"}
+            for value in [None, 42, [], "", "x" * 4097]:
+                response = await client.request(
+                    "DELETE", "/api/workspaces", json={"path": value}, headers=headers
+                )
+                assert response.status_code == 400
+            missing = await client.request(
+                "DELETE", "/api/workspaces", json={"path": "/not-registered"}, headers=headers
+            )
+            assert missing.status_code == 409
+            async with ClientSession(
+                headers={"Authorization": "Bearer " + server.secret, "Origin": server.origin}
+            ) as viewer:
+                async with viewer.ws_connect(server.origin + "/api/events") as ws:
+                    assert (await ws.receive_json())["type"] == "connected"
+                    response = await client.request(
+                        "DELETE", "/api/workspaces", json=payload, headers=headers
+                    )
+                    assert response.status_code == 200 and response.json() == {"ok": True}
+                    assert (await ws.receive_json(timeout=5))["type"] == "projects.changed"
+            info = (await client.get("/api/state")).json()
+            assert info["projects"] == [] and info["initial"] is None
+            endpoint = f"/api/workspaces/{initial['workspace_id']}/sessions/{initial['session_id']}"
+            assert (await client.get(endpoint)).status_code == 409
+            reopened = (await client.post("/api/workspaces", json=payload, headers=headers)).json()
+            assert reopened["session_id"] == initial["session_id"]
+    finally:
+        await server.close()
+
+
+@pytest.mark.asyncio
 async def test_auth_origin_cookie_crud_and_no_secret_exposure(workspace, config):
     app = AppController(config, runtime_factory=lambda w, c: Runtime(w, c, provider=ScriptedProvider()))
     server = await AppServer(app, initial_path=workspace.root).start()

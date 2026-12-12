@@ -463,12 +463,19 @@ class Runtime:
             return
         # 先关闭接单/新快照通道，再取消活动任务并逆序释放资源。
         self.closed = True
-        await self.cancel()
-        await self.lark.close()
-        await self.browser.close()
-        if self.provider and hasattr(self.provider, "close"):
-            await self.provider.close()
-        await self.store.close()
+        try:
+            await self.cancel()
+        finally:
+            # 一个适配器关闭失败也必须继续释放数据库，保证工作区能安全重新打开。
+            errors = []
+            for resource in (self.lark, self.browser, self.provider, self.store):
+                if resource is not None and hasattr(resource, "close"):
+                    try:
+                        await resource.close()
+                    except (Exception, asyncio.CancelledError) as exc:
+                        errors.append(exc)
+            if errors:
+                raise errors[0]
 
     @staticmethod
     def is_test_command(command: str) -> bool:

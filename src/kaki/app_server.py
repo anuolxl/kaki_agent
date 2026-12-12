@@ -93,6 +93,7 @@ class AppServer:
                 web.get("/api/state", self.state),
                 web.get("/api/events", self.events),
                 web.post("/api/workspaces", self.open_workspace),
+                web.delete("/api/workspaces", self.remove_workspace),
                 web.get("/api/workspaces/{workspace}/sessions", self.sessions),
                 web.post("/api/workspaces/{workspace}/sessions", self.new_session),
                 web.get("/api/workspaces/{workspace}/sessions/{session}", self.detail),
@@ -164,7 +165,9 @@ class AppServer:
         return web.json_response(
             {
                 "projects": self.controller.projects(),
-                "initial": self.initial,
+                "initial": self.initial
+                if self.initial and self.initial["workspace_id"] in self.controller.engines
+                else None,
                 "initial_error": self.initial_error,
                 "version": __version__,
                 "model": self.controller.config.agents.defaults.model,
@@ -184,6 +187,13 @@ class AppServer:
                 "session_id": e.session,
             }
         )
+
+    async def remove_workspace(self, request):
+        data = await request.json()
+        result = await self.controller.remove_workspace(data["path"])
+        if self.initial_path is not None and str(self.initial_path) == result["path"]:
+            self.initial = self.initial_error = self.initial_path = None
+        return web.json_response({"ok": True})
 
     async def sessions(self, request):
         # 传输层仅解析归档选项；查询与项目归属由 Controller/Store 负责。

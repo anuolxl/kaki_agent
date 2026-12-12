@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id);
 // connected/socket/retry 管传输，closed/closing 管退出；断线只会产生 unknown。
 // sending 仅防本地连点；refreshAgain/refreshTask 合并刷新并拒绝跨视图迟到响应。
 const state = {wid:null, sid:null, path:null, detail:null, sessions:[], projects:[], connected:false, closed:false, closing:false,
-  archived:false, sending:false, refreshAgain:false, refreshTask:null, socket:null, retry:null};
+  archived:false, sending:false, refreshAgain:false, refreshTask:null, socket:null, retry:null, removeTarget:null, removing:false, projectsSeq:-1};
 const el = (tag, cls, text) => {const node=document.createElement(tag); if(cls)node.className=cls; if(text!==undefined)node.textContent=text; return node;};
 
 // 同源 HTTP 包装；这里的 Cookie 属于本机 UI，不接触模型 API Key。
@@ -25,16 +25,38 @@ function timeLabel(value){return value?new Date(value).toLocaleTimeString('zh-CN
 
 // 读取导航与模型显示信息，项目列表不表示所有 Engine 已初始化。
 async function loadProjects(){
-  const info=await api('/api/state');state.projects=info.projects;$('model').textContent=info.model.replace(/^openai\//,'');
+  const info=await api('/api/state');if(info.seq<state.projectsSeq)return info;state.projectsSeq=info.seq;state.projects=info.projects;$('model').textContent=info.model.replace(/^openai\//,'');
+  // 其他窗口也可能移除当前项目；清空视图，不能继续用失效的 wid/sid 发送请求。
+  if(state.path&&!state.projects.some(project=>project.path===state.path)){
+    state.wid=state.sid=state.path=state.detail=null;state.sessions=[];state.archived=false;
+    $('prompt').value='';$('project-title').textContent='Kaki';$('project-title').title='';$('session-title').textContent='新会话';
+    clearError();renderSessions();renderTranscript();updateStatus();
+  }
   renderProjects();return info;
 }
 function renderProjects(){
   $('projects').replaceChildren();
   for(const project of state.projects){
+    const row=el('div','project-item');
     const button=el('button',`project-row${project.path===state.path?' selected':''}`);button.title=project.path;
     button.append(el('span','folder','▱'),el('span','',project.name));button.onclick=()=>openWorkspace(project.path).catch(showError);
-    $('projects').append(button);
+    const remove=el('button','project-remove','×');remove.type='button';remove.ariaLabel=`删除工作区 ${project.name}`;
+    remove.title=project.busy?'请先停止或等待任务结束':'从 App 删除工作区';
+    remove.disabled=project.busy||!state.connected||state.closed||state.closing||state.removing;
+    remove.onclick=()=>{state.removeTarget=project;$('remove-project-path').textContent=project.path;$('remove-project-error').textContent='';$('remove-project-dialog').showModal();$('remove-project-cancel').focus();};
+    row.append(button,remove);$('projects').append(row);
   }
+}
+async function removeWorkspace(){
+  if(!state.removeTarget||state.removing)return;
+  const path=state.removeTarget.path;state.removing=true;
+  $('remove-project-confirm').disabled=$('remove-project-cancel').disabled=true;
+  $('remove-project-confirm').textContent='正在删除…';$('remove-project-error').textContent='';renderProjects();
+  try{
+    await api('/api/workspaces',{method:'DELETE',body:{path}});
+    await loadProjects();$('remove-project-dialog').close();state.removeTarget=null;
+  }catch(error){$('remove-project-error').textContent=error.message;}
+  finally{state.removing=false;$('remove-project-confirm').disabled=$('remove-project-cancel').disabled=false;$('remove-project-confirm').textContent='删除工作区';renderProjects();}
 }
 // 等待请求时可能已经切项目，用 workspace 对比拒绝迟到结果覆盖新视图。
 async function loadSessions(){
@@ -60,7 +82,7 @@ function renderSessions(){
 async function openWorkspace(path){
   clearError();const result=await api('/api/workspaces',{method:'POST',body:{path}});
   state.wid=result.workspace_id;state.path=result.path;state.archived=false;
-  await loadProjects();await loadSessions();
+  await loadProjects();if(state.wid!==result.workspace_id)return;await loadSessions();
   await selectSession(result.session_id||state.sessions[0]?.id);
   $('project-dialog').close();$('prompt').focus();
 }
@@ -78,7 +100,8 @@ async function refresh(){
   state.refreshTask=(async()=>{
     while(state.refreshAgain&&!state.closed){
       state.refreshAgain=false;const workspace=state.wid, session=state.sid;
-      const detail=await api(route());
+      let detail;
+      try{detail=await api(route());}catch(error){if(workspace!==state.wid||session!==state.sid)continue;throw error;}
       if(workspace!==state.wid||session!==state.sid)continue;
       state.detail=detail;$('session-title').textContent=detail.session.title;
       $('project-title').textContent=state.path?.split('/').at(-1)||'工作区';$('project-title').title=state.path||'';
@@ -200,10 +223,10 @@ function connect(){
   // reload/resync 都重读权威事实；增量通知没有赋予前端决定执行终态的权限。
   socket.onmessage=event=>{
     const data=JSON.parse(event.data);
-    if(data.type==='connected'){state.connected=true;clearError();updateStatus();refresh().catch(showError);return;}
-    if(data.type==='app.closing'||data.type==='app.closed'){state.closed=true;state.closing=true;updateStatus();return;}
+    if(data.type==='connected'){state.connected=true;clearError();updateStatus();loadProjects().then(loadSessions).then(refresh).catch(showError);return;}
+    if(data.type==='app.closing'||data.type==='app.closed'){state.closed=true;state.closing=true;updateStatus();renderProjects();return;}
     if(data.type==='projects.changed'){loadProjects().then(loadSessions).catch(showError);return;}
-    if(data.type==='resync'){refresh().catch(showError);return;}
+    if(data.type==='resync'){loadProjects().then(loadSessions).then(refresh).catch(showError);return;}
     if(data.type==='navigate'){
       const project=state.projects.find(p=>p.workspace_id===data.workspace_id);
       if(project)openWorkspace(project.path).then(()=>selectSession(data.session_id)).catch(showError);
@@ -214,14 +237,21 @@ function connect(){
       if(state.detail)state.detail.live=data.live;
       renderLive();updateStatus();renderSessions();if(data.reload)refresh().catch(showError);
     }
+    if(data.type==='workspace.changed'){
+      const project=state.projects.find(p=>p.workspace_id===data.workspace_id);
+      if(project){project.busy=!!data.live?.busy;renderProjects();}
+    }
   };
   // 网络中断只重连，不重发用户任务或已执行工具；幂等和恢复由内核负责。
-  socket.onclose=()=>{state.connected=false;if(state.closed)state.closing=false;updateStatus();if(!state.closed)state.retry=setTimeout(connect,1500);};
+  socket.onclose=()=>{state.connected=false;if(state.closed)state.closing=false;updateStatus();renderProjects();if(!state.closed)state.retry=setTimeout(connect,1500);};
   socket.onerror=()=>socket.close();
 }
 
 $('open-project').onclick=$('welcome-open').onclick=()=>{$('project-error').textContent='';$('project-dialog').showModal();$('project-path').focus();};
 $('project-cancel').onclick=()=>$('project-dialog').close();
+$('remove-project-cancel').onclick=()=>$('remove-project-dialog').close();
+$('remove-project-dialog').oncancel=event=>{if(state.removing)event.preventDefault();};
+$('remove-project-form').onsubmit=event=>{event.preventDefault();removeWorkspace().catch(showError);};
 $('project-form').onsubmit=async event=>{event.preventDefault();try{await openWorkspace($('project-path').value);}catch(error){$('project-error').textContent=error.message;}};
 $('new-chat').onclick=()=>newSession().catch(showError);
 $('composer').onsubmit=event=>{event.preventDefault();sendText($('prompt').value).catch(showError);};

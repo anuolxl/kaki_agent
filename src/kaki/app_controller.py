@@ -112,6 +112,9 @@ class AppController:
         self.subscribers: set[asyncio.Queue] = set()
         # 仅串行资源创建；不能把长模型/网络请求放在这把锁里。
         self.lock = asyncio.Lock()
+        # 删除任务归 Controller 所有；视图断开不能取消已开始的导航持久化与资源释放。
+        self.removal_task: asyncio.Task | None = None
+        self.removing_path: str | None = None
         self.closed = False
         # 实时通知序号，与 SQLite events.seq 的持久日志序号分开。
         self.seq = 0
@@ -142,13 +145,17 @@ class AppController:
                 continue
         return list(dict.fromkeys(paths))[:50]
 
-    def _save_paths(self):
+    def _save_paths(self, paths=None):
         # 原子保存最近项目路径；导航配置失败不应产生半个 JSON 文件。
         self.registry.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, path = tempfile.mkstemp(prefix=".app-workspaces-", dir=self.registry.parent)
         try:
             with os.fdopen(fd, "w") as out:
-                json.dump({"schema_version": 1, "paths": self.paths}, out, ensure_ascii=False)
+                json.dump(
+                    {"schema_version": 1, "paths": self.paths if paths is None else paths},
+                    out,
+                    ensure_ascii=False,
+                )
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(path, self.registry)
@@ -243,6 +250,8 @@ class AppController:
         if not path.strip() or len(path) > 4096:
             raise KakiError("请输入有效的仓库绝对路径")
         async with self.lock:
+            if self.closed or self.removal_task is not None:
+                raise KakiError("App正在退出或删除工作区，请稍后重试")
             ws = await asyncio.to_thread(Workspace.resolve, Path(path), self.config)
             if ws.id in self.engines:
                 return self.engines[ws.id]
@@ -283,11 +292,57 @@ class AppController:
             self.publish("projects.changed")
             return engine
 
+    async def remove_workspace(self, path: str):
+        # 只接受列表中的原始路径；失效仓库不能再依赖 Git 或文件系统解析才能移除。
+        if not isinstance(path, str) or not path.strip() or len(path) > 4096:
+            raise ValueError("请输入工作区列表中的有效路径")
+        if self.closed:
+            raise KakiError("App正在退出")
+        if self.lock.locked() or self.removal_task is not None:
+            raise KakiError("正在打开或删除工作区，请稍后重试")
+        if path not in self.paths:
+            raise KakiError("工作区已不在列表中，请刷新后重试")
+        engine = next((e for e in self.engines.values() if str(e.runtime.workspace.root) == path), None)
+        if engine and (engine.busy or engine.runtime.active and not engine.runtime.active.done()):
+            raise KakiError("该工作区仍有任务正在运行，请先停止或等待本轮结束")
+        # 在第一个 await 前关掉接单通道，防止准备中的 send 在关闭数据库后启动任务。
+        self.removing_path = path
+        self.removal_task = asyncio.create_task(
+            self._remove_workspace(path, engine), name="kaki-remove-workspace"
+        )
+        self.removal_task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        return await asyncio.shield(self.removal_task)
+
+    async def _remove_workspace(self, path, engine):
+        try:
+            if engine:
+                if engine.notification:
+                    engine.notification.cancel()
+                    engine.notification = None
+                try:
+                    await asyncio.wait_for(self._close_engine(engine), 10)
+                finally:
+                    # 关闭过的 Runtime 不能复用；保存失败时保留路径，重开时重建并恢复历史。
+                    self.engines.pop(engine.runtime.workspace.id, None)
+            paths = [p for p in self.paths if p != path]
+            await asyncio.to_thread(self._save_paths, paths)
+            self.paths = paths
+            self.publish("projects.changed")
+            return {"path": path}
+        except Exception as exc:
+            raise KakiError("工作区未删除，请重试或重新打开：" + safe_error(exc)) from None
+        finally:
+            self.removing_path = None
+            self.removal_task = None
+
     def engine(self, identity: str):
         # 只访问已打开的项目，避免一个拼错的 workspace_id 隐式创建资源。
         if identity not in self.engines:
             raise KakiError("请先打开该工作区")
-        return self.engines[identity]
+        engine = self.engines[identity]
+        if str(engine.runtime.workspace.root) == self.removing_path:
+            raise KakiError("工作区正在删除，请稍后重试")
+        return engine
 
     def projects(self):
         # 项目导航来自注册路径；看到项目条目不等于该项目已加载 Runtime。
@@ -298,6 +353,7 @@ class AppController:
                 "workspace_id": next(
                     (k for k, e in self.engines.items() if str(e.runtime.workspace.root) == path), None
                 ),
+                "busy": any(str(e.runtime.workspace.root) == path and e.busy for e in self.engines.values()),
             }
             for path in self.paths
         ]
@@ -387,6 +443,8 @@ class AppController:
         if row["archived"]:
             raise KakiError("请先恢复已归档会话")
         # Recheck after the asynchronous lookup, before installing the owned Task.
+        if self.closed or self.engine(workspace) is not e:
+            raise KakiError("工作区已关闭，请重新打开")
         if e.busy:
             raise KakiError("该仓库已有任务正在运行")
         e.session = session
@@ -463,6 +521,9 @@ class AppController:
         if self.closed:
             return
         self.closed = True
+        if self.removal_task:
+            with contextlib.suppress(KakiError):
+                await asyncio.shield(self.removal_task)
         for e in self.engines.values():
             if e.notification:
                 e.notification.cancel()

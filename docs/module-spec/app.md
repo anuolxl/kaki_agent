@@ -90,3 +90,19 @@ tests/test_app_controller.py 覆盖业务状态/持久化；test_app_server.py �
 ## v0.4 开发能力补充
 
 开发工具、受信命令、Skill依赖和发现、授权与分支切换后上下文刷新，以[development模块契约](development.md)为准。 新增字段均提供向后兼容默认值，SQLite仍为schema3；旧版关于“不支持Git写操作”的限制仅适用于旧版和kaki_exec模板，不再代表kaki_git/命名profile。
+
+## v0.6.5 删除工作区
+
+侧栏每个工作区有独立“×”按钮，弹窗显示完整路径并再次确认“删除工作区”。删除的对象是 App 导航记录，不是 Git 工作树或项目状态目录；仓库文件、`.git`、SQLite 会话/记忆、归档、附件和 shadow Git 快照均保留。重新打开同一个规范路径会恢复原有历史。未加载、目录已删除或已不再是 Git 仓库的条目也可按注册路径移除，无需重新调用 `Workspace.resolve`。
+
+新增 HTTP `DELETE /api/workspaces`，请求 `{ "path": "列表中原有的完整路径" }`，成功200 `{ "ok": true }`；空值、非字符串及超过4096字符返回400；未登记路径、App关闭中、导航变更中、该项目任务仍在准备/运行/等待用户/停止/收尾时返回409。既有本机 Cookie/Bearer、Host/Origin 与 `X-Kaki-Client` 检查继续生效，接口不暴露磁盘删除选项。
+
+`AppController.remove_workspace(path)` 在第一个 await 前检查该项目 `Engine.busy`/`Runtime.active`，登记 `removing_path` 和 Controller 所有的 `removal_task`。删除过程中拒绝新项目打开和重复删除；其它项目已运行的任务不被取消。使用现有创建锁的状态进行准入判定，不在新增的锁作用域内执行文件/网络 I/O。`engine()` 拒绝该路径的新请求；`send()` 在异步会话查询返回后重新校验 Engine 身份，防止删除前已进入的请求在数据库关闭后创建任务。
+
+任务通过 shield 等待，HTTP请求取消不取消后台删除；Controller退出时先等待该操作。删除流程先取消项目刷新计时器并关闭空闲 Runtime（10秒开始取消等待），丢弃已经关闭的 Engine，再将新的路径数组原子保存至 `app-workspaces.json`，最后提交内存路径并广播 `projects.changed`。该文件仍为 `schema_version=1`、`paths:list[str]`、0600，合法空数组优先于元数据恢复；因此删除最后一个项目后不会在重启时被 `workspace.json` 再次导回。无新增 SQLite 字段或数据迁移。
+
+关闭或写入失败返回409并保留导航路径；关闭过的 Engine 不再复用，重新打开时从原数据库恢复。Runtime关闭即使一个适配器报错，也继续释放其它适配器与Store，再报告错误。不会以删除工作树、清空数据库或强杀另一个项目来补偿失败。
+
+`projects[]` 新增 `busy:bool=false`（由当前Engine实际Task计算，未加载项目为false），供界面禁用运行中项目的删除按钮；后端检查仍为最终判定。`Controller.removal_task:Task|null`、`removing_path:str|null` 均只在内存，构造默认null，删除任务finally清空。AppServer删除初始项目后清空初始导航，`GET /api/state.initial` 也过滤已卸载Engine。前端每次重读项目列表时核对当前路径；当前项目被任一窗口删除后清空wid/sid/正文/草稿/输入，回到选择工作区页，其它项目和当前查看的非目标项目保留。断线重连和resync均重读项目列表，前端以projectsSeq（默认-1）过滤较旧的导航响应；迟到的会话响应不得恢复旧视图。
+
+回归落点：`test_app_controller.py` 覆盖历史/文件保留、空列表重启、失效路径、活跃任务拒绝、持久化/关闭失败后重新打开、迟到send、请求取消与退出；`test_app_server.py` 覆盖DELETE认证、参数、WS广播、初始导航清理和历史恢复。App与浏览器模式使用同一UI/API，TUI接口不变。

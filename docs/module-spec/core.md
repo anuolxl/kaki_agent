@@ -155,3 +155,9 @@ The optional Lark document adapter, shared stdio owner, tool arguments, draft/re
 ## v0.6.2 pagination positions
 
 Public artifact/archive offsets are nonnegative character positions without a page-size maximum; read_file offsets are positive 1-based line positions. Limits remain independently bounded: file pages 1–2000 lines, artifact/archive pages 100–16000 characters (default8000). Exact next_offset/eof semantics and artifact/session/path checks are unchanged. This fixes rejection of valid positions above10000 for long sources. Small pages still avoid the independent4000-token visible-result cap; no claim of token-exact character sizes. No config/SQLite fields change. Schemas change deliberately, so a new process/version establishes a fresh PrefixGuard static baseline/cache key. Tests cover Unicode artifact/archive content and source lines beyond10000, EOF and invalid positions/page sizes.
+
+## v0.6.5 App工作区移除与资源释放
+
+新增 `AppController.remove_workspace(path)` / `DELETE /api/workspaces`，仅移除 `app-workspaces.json` 的导航路径并关闭该项目空闲Runtime，不删除工作树、SQLite、记忆或快照，不修改SQLite schema3。`app-workspaces.json` 保持schema1；合法空`paths`必须读取为空，不能回退扫描workspace元数据。App接口、内存字段、并发准入与失败补偿详见[App删除契约](app.md#v065-删除工作区)。
+
+`Runtime.close` 仍先标记closed并取消任务；在finally中依次尝试关闭Lark、Browser、Provider、Store，即使一个适配器失败也继续释放其余资源，最后抛出首个关闭错误。原始消息与工具事实不删除。App删除失败时保留导航入口，但关闭过的Runtime必须丢弃，由下一次打开重建；不能重用已shutdown的Store线程。无配置字段、领域消息字段或模型协议变更。
