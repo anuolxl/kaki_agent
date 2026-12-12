@@ -123,7 +123,7 @@ function safelyLink(container){
 }
 // 历史 HTML 来自服务端受限 Markdown；实时草稿仅用 textContent 展示。
 function assistant(text, html=null){
-  const outer=el('div','message assistant');const label=el('div','assistant-label');const icon=el('img');icon.src='/assets/icon.svg';icon.alt='';
+  const outer=el('div','message assistant');const label=el('div','assistant-label');const icon=el('img');icon.src='/assets/icon.png';icon.alt='';
   label.append(icon,el('span','','Kaki'));outer.append(label);
   const body=el('div',html===null?'live-draft':'');if(html===null)body.textContent=text;else{body.innerHTML=html;safelyLink(body);}outer.append(body);return outer;
 }

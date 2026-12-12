@@ -8,7 +8,7 @@ v0.3 新增意图识别、Query改写与操作授权。当前机制、配置切�
 
 ## 1. 安装和启动
 
-macOS 需要 Python3.12、uv、Git；编码搜索需要 ripgrep，浏览器 MCP 需要 Node/npm 和 Chrome。安装器生成用户级启动器，依赖仍由 uv 管理，无需管理员权限。
+macOS 需要 Python3.12、uv、Git 和 Xcode Command Line Tools（`clang`）；编码搜索需要 ripgrep，浏览器 MCP 需要 Node/npm 和 Chrome。安装器生成用户级原生启动器，Python依赖仍由 uv 管理。`xcode-select -p`应能找到CLT，缺少时执行`xcode-select --install`并完成系统安装。
 
 ```bash
 cd /Users/bytedance/github/kaki_agent-v0.3
@@ -21,7 +21,9 @@ uv run python scripts/install_macos_app.py
 open "$HOME/Applications/Kaki.app"
 ```
 
-`~/Applications/Kaki.app` 可以放到 Dock。它是当前 Python 安装的启动器，不能单独复制到其他机器使用；移动/删除 uv 工具环境后需重新安装。升级到v0.3前退出所有旧App/TUI，避免旧版本进程写迁移后的数据库。
+`~/Applications/Kaki.app` 可以放到 Dock。v0.7.1使用真正的Kaki原生入口，Dock悬停名为Kaki；Finder、Dock、侧栏、欢迎页和回答头像统一采用黑白灰褐布偶猫。它绑定当前Python安装，不能单独复制到其他机器使用；移动/删除uv工具环境后需重新安装。升级前先完成/停止当前任务并退出旧App/TUI，避免旧进程继续使用旧源码或数据库。
+
+如果Dock仍保留此前固定的Python图标，退出旧窗口后从`~/Applications/Kaki.app`启动新版本；把旧Python项目从Dock移除，再将Kaki固定即可。不要通过清空会话库或杀掉系统Dock刷新图标。重新生成入口的命令是`uv run python scripts/install_macos_app.py`；旧的Kaki启动器会保存到`~/.kaki/backups/`。图标源文件和生成说明见[布偶猫品牌资源](branding.md)，启动细节见[App契约](module-spec/app.md#v071-macos身份与布偶猫图标)。
 
 从任意终端明确指定目标仓库：
 

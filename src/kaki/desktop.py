@@ -234,7 +234,9 @@ def native_window(instance, config, path, resume, port):
         )
     ]
     try:
-        webview.start(monitor, private_mode=True, debug=False, menu=menu)
+        from kaki.macos_app import ICON
+
+        webview.start(monitor, private_mode=True, debug=False, menu=menu, icon=str(ICON))
     finally:
         watching.set()
         service.stop()
@@ -252,6 +254,10 @@ def native_window(instance, config, path, resume, port):
 
 def launch(cwd=None, config_path=None, resume=None, model=None, *, browser=False, no_open=False, port=0):
     # App 总入口：配置 → 单实例判定 → 原生或浏览器适配；两种形式共用本机服务与内核。
+    if sys.platform == "darwin" and not browser and not no_open:
+        from kaki.macos_app import reexec_native
+
+        reexec_native(cwd, config_path, resume, model, port)
     config = load_config(config_path, model=model)
     path = choose_path(cwd, config)
     instance = Instance()

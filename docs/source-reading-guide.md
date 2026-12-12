@@ -1005,6 +1005,8 @@ Skills.resolve本身可以识别`$技能名`或文本中的`/skill 技能名`；
 
 ### A01. 在终端执行命令，先进入安装好的Python入口
 
+**v0.7.1阅读补充：** 下方保留原有Python入口讲解；当前macOS原生模式在第一次`desktop.launch`开头先执行`macos_app.reexec_native`。它检查真实Mach-O入口和launcher.json，必要时`os.execv`转入Kaki.app并在同PID内通过`Py_BytesMain`重新进入`kaki.desktop.main → launch`；匹配后继续A02的配置、单实例和后台服务。Finder/Dock从Kaki.app直接走后半段。浏览器/无窗口/TUI跳过此步骤。完整连续调用图、字段与退出不变量见[App原生身份契约](module-spec/app.md#v071-macos身份与布偶猫图标)。
+
 ```bash
 kaki-agent -C /path/to/single-git-repo
 ```

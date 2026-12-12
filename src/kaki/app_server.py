@@ -137,14 +137,14 @@ class AppServer:
     async def asset(self, request):
         # 静态资源按白名单提供，不能把工作区任意文件当网页文件服务器。
         name = request.match_info["name"]
-        if name not in {"app.mjs", "state.mjs", "app.css", "icon.svg"}:
+        if name not in {"app.mjs", "state.mjs", "app.css", "icon.png"}:
             raise web.HTTPNotFound()
         mime = (
             "text/javascript"
             if name.endswith(".mjs")
             else "text/css"
             if name.endswith(".css")
-            else "image/svg+xml"
+            else "image/png"
         )
         return web.Response(body=(UI / name).read_bytes(), content_type=mime)
 

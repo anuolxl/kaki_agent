@@ -69,6 +69,10 @@ async def test_auth_origin_cookie_crud_and_no_secret_exposure(workspace, config)
             assert (await client.get("/api/state")).status_code == 401
             landing = await client.get("/connect/" + server.secret)
             assert landing.status_code == 200 and server.secret not in landing.text
+            assert "/assets/icon.png" in landing.text
+            icon = await client.get("/assets/icon.png")
+            assert icon.status_code == 200 and icon.headers["Content-Type"].startswith("image/png")
+            assert icon.content.startswith(b"\x89PNG\r\n\x1a\n")
             cookie_header = landing.history[0].headers.get_list("set-cookie")[0]
             assert "HttpOnly" in cookie_header and "SameSite=Strict" in cookie_header
             info = (await client.get("/api/state")).json()

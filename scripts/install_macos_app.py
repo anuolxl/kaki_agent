@@ -1,72 +1,34 @@
-"""Install a user-local Finder/Dock launcher for an already installed kaki-app command."""
+"""Install the real native Kaki bundle for an already installed Python environment."""
 
 from __future__ import annotations
 
 import argparse
-import plistlib
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
-
-from kaki import __version__
+from kaki.macos_app import install_bundle
 
 
 def install(destination: Path, executable: Path):
-    # 生成用户级 Finder/Dock 启动器；只更新标识属于 Kaki 的 App，不替换同名第三方应用。
-    if sys.platform != "darwin":
-        raise SystemExit("This launcher is for macOS")
     if not executable.is_file():
         raise SystemExit("Install kaki-agent with uv tool install first")
-    if destination.exists():
-        plist = destination / "Contents/Info.plist"
-        try:
-            ours = plistlib.loads(plist.read_bytes()).get("CFBundleIdentifier") == "io.kaki.agent"
-        except (OSError, ValueError):
-            ours = False
-        if not ours:
-            raise SystemExit("Refusing to replace an unrelated App")
-    macos = destination / "Contents/MacOS"
-    resources = destination / "Contents/Resources"
-    macos.mkdir(parents=True, exist_ok=True)
-    resources.mkdir(parents=True, exist_ok=True)
-    launch = macos / "Kaki"
-    # Finder does not inherit an interactive shell PATH. Keep user-installed Go and developer tools available.
-    text = (
-        '#!/bin/bash\nexport PATH="$HOME/.local/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"\nexec '
-        + shlex.quote(str(executable))
-        + ' "$@"\n'
-    )
-    launch.write_text(text)
-    launch.chmod(0o755)
-    icon = Image.new("RGBA", (1024, 1024))
-    draw = ImageDraw.Draw(icon)
-    draw.rounded_rectangle((24, 24, 1000, 1000), radius=280, fill="#E77348")
-    draw.line([(337, 268), (337, 758)], fill="white", width=106)
-    draw.line([(688, 278), (380, 520), (705, 754)], fill="white", width=106, joint="curve")
-    for x, y in [(337, 268), (337, 758), (688, 278), (705, 754)]:
-        draw.ellipse((x - 53, y - 53, x + 53, y + 53), fill="white")
-    icon.save(resources / "Kaki.icns", format="ICNS")
-    data = {
-        "CFBundleName": "Kaki",
-        "CFBundleDisplayName": "Kaki",
-        "CFBundleIdentifier": "io.kaki.agent",
-        "CFBundleExecutable": "Kaki",
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": __version__,
-        "CFBundleVersion": __version__,
-        "CFBundleIconFile": "Kaki.icns",
-        "NSHighResolutionCapable": True,
-        "LSMinimumSystemVersion": "12.0",
-    }
-    (destination / "Contents/Info.plist").write_bytes(plistlib.dumps(data))
-    print(destination)
+    with executable.open("rb") as stream:
+        first = stream.readline(4096).decode(errors="replace").strip()
+    interpreter = shlex.split(first[2:])[0] if first.startswith("#!") else str(executable)
+    if not Path(interpreter).is_file() or "python" not in Path(interpreter).name.lower():
+        raise SystemExit("Use the uv-installed kaki-app entry or its Python interpreter")
+    # 用入口本身的解释器生成bundle，避免Finder绑定到一次性的开发环境。
+    if Path(interpreter).absolute() != Path(sys.executable).absolute():
+        code = "from pathlib import Path;from kaki.macos_app import install_bundle;import sys;print(install_bundle(Path(sys.argv[1])))"
+        subprocess.run([interpreter, "-c", code, str(destination)], check=True)
+    else:
+        print(install_bundle(destination))
 
 
 def main():
-    # 安装器仅负责命令/路径选择，真正运行仍调用已经安装的 kaki-app。
     parser = argparse.ArgumentParser()
     parser.add_argument("--destination", type=Path, default=Path.home() / "Applications/Kaki.app")
     parser.add_argument(
@@ -75,7 +37,7 @@ def main():
         default=Path(shutil.which("kaki-app") or Path.home() / ".local/bin/kaki-app"),
     )
     args = parser.parse_args()
-    install(args.destination.expanduser().resolve(), args.executable.expanduser().resolve())
+    install(args.destination.expanduser().absolute(), args.executable.expanduser().absolute())
 
 
 if __name__ == "__main__":

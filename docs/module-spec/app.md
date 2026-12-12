@@ -1,6 +1,6 @@
 # App 层契约（v0.7）
 
-实现：`src/kaki/desktop.py`、`app_server.py`、`app_controller.py`、`ui/`。本模块只为本机窗口服务，配置沿用内核，未添加第二套 apiKey/model 配置。
+实现：`src/kaki/desktop.py`、`macos_app.py`、`kaki_launcher.m`、`app_server.py`、`app_controller.py`、`ui/`。本模块只为本机窗口服务，配置沿用内核，未添加第二套 apiKey/model 配置。
 
 **v0.7当前约束：默认每会话独立Engine/Runtime/worktree，同一项目的不同会话可同时执行；同一会话仍单Turn。以下旧版项目级单任务描述只适用于runtime.sessionIsolation=shared兼容模式。SQLite为schema5，字段与恢复见[会话隔离契约](session-isolation.md)。**
 
@@ -86,7 +86,52 @@ sessions.archived 持久字段、v1备份迁移和事务语义见 [core.md](core
 
 tests/test_app_controller.py 覆盖业务状态/持久化；test_app_server.py 覆盖 HTTP/WS/鉴权；test_app_process.py 验证实际子进程退出和单实例；test_tui_pty.py 验证真实终端退出；tests/ui-state.test.mjs 覆盖前端状态。原生 Cocoa 运行由 macOS 手工验收，Linux CI 不声称验证原生窗口。
 
-用户级Finder/Dock启动器由scripts/install_macos_app.py生成；CFBundleShortVersionString/CFBundleVersion读取kaki.__version__，不再固定0.2，避免包升级后Finder显示旧版本。
+用户级Finder/Dock启动器由scripts/install_macos_app.py生成；CFBundleShortVersionString/CFBundleVersion读取kaki.__version__。v0.7.1起使用真正的原生Mach-O入口，详见下节。
+
+## v0.7.1 macOS身份与布偶猫图标
+
+只修改Info.plist或给脚本套一个.app不能改变实际Python进程的身份。原生启动器`Contents/MacOS/Kaki`通过dlopen和Python公开C API `Py_BytesMain`在同一进程内运行现有uv环境的`kaki.desktop`；不再用Shell exec把实际入口换回Python。NSBundle和NSRunningApplication因此报告Kaki / io.kaki.agent，venv的sys.executable/sys.prefix仍保留，模型配置、工具路径、数据库与会话兼容。
+
+```mermaid
+flowchart TD
+  CLI[终端 kaki-agent / kaki-app] --> R[desktop.launch → reexec_native]
+  R --> M{当前Mach-O与描述符匹配?}
+  M -->|是| L[加载配置 → Instance单实例判定]
+  M -->|否| B[复用已安装bundle或构建用户缓存]
+  B --> E[os.execv Kaki：保留PID]
+  F[Finder / Dock] --> N[Kaki.app / Contents/MacOS/Kaki]
+  E --> N
+  N --> P[加载现有libpython → Py_BytesMain]
+  P --> CLI2[kaki.desktop.main → launch]
+  CLI2 --> M
+  L --> W[Cocoa主线程 + 后台NativeService]
+  I[同一布偶猫PNG] -.->|数据：ICNS| N
+  I -.->|数据：webview icon与网页PNG| W
+```
+
+`--browser`、`--no-open`和TUI不进入原生bootstrap。终端原生启动优先复用`~/Applications/Kaki.app`，要求绑定解释器和资源签名一致；不匹配时构建`KAKI_HOME/app/launchers/<signature前20位>/Kaki.app`，避免开发环境覆盖已安装App。初次构建需要Xcode Command Line Tools/clang；后续匹配直接复用。编译超时60秒；失败给出重新安装指引，不静默回退成Python图标。此包仍是绑定本机uv环境的用户级App，不是可随意分发的自包含/notarized安装包。
+
+接口：`descriptor()->dict`解析当前Python共享库并计算签名；`install_bundle(destination:Path,value=None)->Path`构建/复用bundle；`matches(bundle,value)->bool`核对描述符、bundle id、可执行文件及ICNS；`current_bundle()->Path|null`通过dyld真实入口识别当前bundle；`reexec_native(cwd,config_path,resume,model,port)`转入原生进程或在已匹配时返回。安装脚本根据已安装`kaki-app`的shebang选择解释器，不能将临时开发venv写入用户Finder入口。
+
+`Contents/Resources/launcher.json`是安装派生数据，不含密钥、不进入用户配置和SQLite：
+
+| 字段 | 必填/默认 | 语义、构造和兼容 |
+|---|---|---|
+| schema_version | 必填，1 | descriptor构造；描述符整体精确匹配，不兼容时重建 |
+| python | 必填，绝对路径 | uv虚拟环境解释器，作为Python argv[0]以保留环境发现 |
+| library | 必填，绝对路径 | sysconfig找到的libpython共享库，启动时dlopen |
+| version | 必填，kaki.__version__ | 安装包版本，用于重建和Info.plist |
+| signature | 必填，SHA256 | 前述字段、源PNG和原生源文件共同计算，决定缓存目录 |
+
+仅替换bundle id为io.kaki.agent的目标App；其它同名App明确拒绝。已拥有的旧bundle先移到`KAKI_HOME/backups/Kaki-before-<version>-<随机ID>.app`，安装失败移回。构建在临时目录完成后再替换，原有用户配置/历史不删除。
+
+启动器的Objective-C autorelease pool必须在调用Py_BytesMain**之前**排空：该API返回时Python已经finalize，之后释放持有PyObjC对象的外层pool会回调不存在的解释器。Python任务和Cocoa关闭仍按原NativeService收尾，不能用强杀规避退出崩溃。此约束由真实原生进程SIGINT退出130测试覆盖。
+
+源图与提示词见[品牌资源](../branding.md)。`webview.start(icon=...)`在当前pywebview Cocoa后端读取PNG并调用NSApp.setApplicationIconImage_；身份由原生bundle负责，运行时图像由相同源图负责。网页通过受限`/assets/icon.png`路由加载，明确image/png MIME，不开放任意本地文件。
+
+测试样例：test_macos_app检查RGBA透明度、真实Mach-O、Info.plist/manifest、重复安装缓存、拒绝非自有App和旧版备份；显式`KAKI_TEST_NATIVE=1`检查真实NSRunningApplication名称、bundle id/路径、图标非空及退出130。test_app_process继续验证同PID单实例和HTTP停止，test_app_server验证PNG响应。Linux CI跳过macOS专属用例，其余接口/资源正常验证。
+
+外部API依据：[Python Py_BytesMain](https://docs.python.org/3.12/c-api/init.html#c.Py_BytesMain)、[Apple bundle结构](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFBundles/BundleTypes/BundleTypes.html)；图标接口行为另核对安装版pywebview 6.2.1的platforms/cocoa.py。
 
 
 ## v0.4 开发能力补充

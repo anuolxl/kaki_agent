@@ -1,6 +1,8 @@
-# Kaki 核心契约（当前v0.7.0）
+# Kaki 核心契约（当前v0.7.1）
 
 此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，同一会话最多单活跃Turn；默认独立worktree允许同源仓库多会话并发；边界检查不是 OS 沙箱。
+
+v0.7.1仅增加macOS原生身份bootstrap与统一布偶猫图标，不改变Agent请求、配置、会话字段或SQLite schema5；新增安装派生结构launcher.json及全部构造/消费/兼容/测试点见[App身份契约](app.md#v071-macos身份与布偶猫图标)。
 
 **v0.5当前差量优先阅读：[稳定请求前缀契约](prompt-cache.md)。** 默认启用固定developer头、全量允许工具Schema规范化、锚定且可重放的任务上下文、跨Turn窗口投影和发送前漂移门禁。本文下方v0.3/v0.4历史策略中“系统提示注入动态检索”“发现后才加载Schema”“收尾移除工具”在稳定模式下由该契约替代；权限与原始会话事实契约继续有效。
 

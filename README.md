@@ -24,7 +24,7 @@ v0.5 默认启用更强的[稳定请求前缀](docs/module-spec/prompt-cache.md)
 
 ## 安装与本机部署
 
-需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）。本机v0.3的固定部署源码为 `/Users/bytedance/github/kaki_agent-v0.3`；原 `/Users/bytedance/github/kaki_agent` 工作区保留用户未提交文档，不强制改写。全局 `kaki-agent`/`kaki-app` 指向新目录。
+需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）；macOS原生入口还需要Xcode Command Line Tools（`clang`）。本机固定部署源码为 `/Users/bytedance/github/kaki_agent-v0.3`（目录名保留，当前版本0.7.1），全局 `kaki-agent`/`kaki-app` 指向该目录。主源码仓为 `/Users/bytedance/github/kaki_agent`。
 
 ```bash
 cd /Users/bytedance/github/kaki_agent-v0.3
@@ -60,6 +60,8 @@ uv run --project /Users/bytedance/github/kaki_agent kaki-agent -C /path/to/singl
 ```
 
 `-C/--cwd` 指向目标工作区，uv 的项目路径指向 Kaki 自身；二者职责不同。macOS 默认打开原生 WebKit 窗口，也可从 Finder 或 Dock 打开 `~/Applications/Kaki.app` 再选择仓库。再次启动会复用窗口。不要在目标项目中依赖系统同名程序。
+
+v0.7.1的原生启动器让Dock名称显示为**Kaki**，统一使用黑白灰褐[布偶猫图标](docs/branding.md)。Python继续在同一进程中运行；升级后重新执行安装脚本并打开Kaki.app。原生入口和图标验证见[App模块契约](docs/module-spec/app.md#v071-macos身份与布偶猫图标)。
 
 ```bash
 # 等价桌面入口

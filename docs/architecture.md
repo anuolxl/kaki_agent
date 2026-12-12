@@ -2,6 +2,8 @@
 
 Kaki是Python本机App/TUI/CLI，使用Right Code的Responses兼容接口。App仍为一个进程：Cocoa主线程承载原生窗口，后台asyncio循环承载任务；HTTP/WS只在127.0.0.1连接界面。SQLite为项目内嵌数据库，每个Runtime有自己的连接worker。安装与使用见[操作指南](app-guide.md)。
 
+v0.7.1的macOS包装层增加`macos_app.py`和薄原生入口`kaki_launcher.m`：Kaki的Mach-O入口在同一进程中加载现有Python环境，使Dock/Finder识别为Kaki；Agent内核仍为Python。图标统一为[黑白灰褐布偶猫](branding.md)，安装派生数据和生命周期见[App契约](module-spec/app.md#v071-macos身份与布偶猫图标)。浏览器、无窗口和TUI不经过原生包装层。
+
 v0.7把可变执行资源下沉到Session：同一源工作区的不同会话可以同时运行，每个会话拥有独立worktree、Runtime、上下文、模型/工具循环、权限、浏览器、快照和停止控制。同一会话仍只运行一个Turn。v0.6.6的会话级完全授权默认值保持，用户明确限制仍生效。
 
 ```mermaid
