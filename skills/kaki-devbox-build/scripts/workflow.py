@@ -10,7 +10,7 @@ import shlex
 import uuid
 from pathlib import Path
 
-from remote_worker import DEPENDENCIES, dependency_order, dependency_ref
+from remote_worker import DEPENDENCIES, checked_dependency, dependency_order, dependency_ref
 
 from kaki.execution import run_process
 
@@ -121,8 +121,9 @@ async def main(args):
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2",
         }
+        plan = await remote({"action": "dependency-plan", "task": args.task})
         for name in dependency_order():
-            dependency = DEPENDENCIES[name]
+            dependency = checked_dependency(name, plan[name])
             # BPT父包在远端安装；由worker在存在时检查并在构建成功前强制复核。
             declaration = None if dependency.get("bpt_parent") else build
             if dependency.get("parent"):
@@ -141,7 +142,8 @@ async def main(args):
                 re.escape(dependency["repo"] + ":" + dependency["ref"]) + r"(?=@|[\"'])", declaration
             ):
                 raise ValueError("SDK BUILD dependency differs from the fixed workflow: " + name)
-            cache = args.state / ("dependency-" + name + ".git")
+            cache_name = name + ("-" + dependency["ref"] if dependency.get("bpt_parent") else "")
+            cache = args.state / ("dependency-" + cache_name + ".git")
             if not cache.exists():
                 temporary = cache.with_name(cache.name + "." + uuid.uuid4().hex + ".tmp")
                 cloned = await run_process(

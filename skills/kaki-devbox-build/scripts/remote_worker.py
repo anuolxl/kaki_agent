@@ -25,7 +25,12 @@ DEPENDENCIES = {
     "consul": {"repo": "cpputil/consul", "ref": "1.0.0", "parent": "program"},
     "monitoring": {"repo": "inf/monitoring-commons-cpp", "ref": "v1.0.30", "parent": "metrics_sdk"},
     "env": {"repo": "cpputil/env", "ref": "master", "parent": "metrics_sdk"},
-    "sonic": {"repo": "middleware/sonic-cpp", "ref": "1.1.0", "bpt_parent": "cpp3rdlib/rapidjson"},
+    "sonic": {
+        "repo": "middleware/sonic-cpp",
+        "ref": "1.1.0",
+        "allowed_refs": ["1.0.0", "1.1.0"],
+        "bpt_parent": "cpp3rdlib/rapidjson",
+    },
 }
 
 
@@ -67,9 +72,36 @@ def bpt_declarations(root, require=False):
                 raise RuntimeError("BPT dependency declaration is not installed: " + name)
             result[name] = {"path": str(path), "sha256": None}
             continue
-        if item["repo"] + ":" + item["ref"] + "@" not in path.read_text():
-            raise RuntimeError("BPT parent BUILD no longer declares fixed dependency: " + name)
-        result[name] = {"path": str(path), "sha256": sha_file(path)}
+        refs = set(re.findall(re.escape(item["repo"]) + r":([^@\s\"']+)@", path.read_text()))
+        if len(refs) != 1 or not refs.issubset(set(item.get("allowed_refs", [item["ref"]]))):
+            raise RuntimeError("BPT parent BUILD no longer declares an allowed fixed dependency: " + name)
+        ref = next(iter(refs))
+        if require and name in prepared and prepared[name].get("ref", ref) != ref:
+            raise RuntimeError("prepared BPT dependency does not match installed declaration: " + name)
+        result[name] = {"path": str(path), "sha256": sha_file(path), "ref": ref}
+    return result
+
+
+def dependency_plan(root):
+    declarations = bpt_declarations(root)
+    result = {}
+    for name, item in DEPENDENCIES.items():
+        spec = dict(item)
+        if name in declarations:
+            spec["ref"] = declarations[name].get("ref", item["ref"])
+            spec["declaration"] = declarations[name]
+        result[name] = spec
+    return result
+
+
+def checked_dependency(name, value):
+    expected = DEPENDENCIES[name]
+    if value.get("repo") != expected["repo"] or value.get("ref") not in expected.get(
+        "allowed_refs", [expected["ref"]]
+    ):
+        raise ValueError("dependency plan exceeds the fixed repository/version allowlist")
+    result = dict(expected)
+    result["ref"] = value["ref"]
     return result
 
 
@@ -356,7 +388,7 @@ def dependency_target(request):
 def prepare_dependency(request):
     # 仅导入SDK/固定父依赖已声明的Git源码；不把SSH凭据传给Devbox。
     root = owned_root(request["task"])
-    expected = DEPENDENCIES[request["dependency"]]
+    expected = dependency_plan(root)[request["dependency"]]
     bpt = bpt_declarations(root)
     source = pathlib.Path(dependency_target(request)["path"])
     if sha_file(source) != request["bundle_sha256"]:
@@ -401,7 +433,7 @@ def dependency_environment(root, env):
     entries = read_json(manifest_path)
     # Git 2.29尚不支持GIT_CONFIG_COUNT；保留git -c沿用的兼容参数协议。
     parameters = [env.get("GIT_CONFIG_PARAMETERS", "")]
-    for name, expected in sorted(DEPENDENCIES.items()):
+    for name, expected in sorted(dependency_plan(root).items()):
         if name not in entries:
             continue
         entry = entries[name]
@@ -957,6 +989,8 @@ def dispatch(request, runner):
         return upload_target(request)
     if action == "prepare":
         return prepare(request)
+    if action == "dependency-plan":
+        return dependency_plan(owned_root(request["task"]))
     if action == "dependency-upload":
         return dependency_target(request)
     if action == "dependency-prepare":

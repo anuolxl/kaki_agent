@@ -651,3 +651,50 @@ async def test_adapter_prepare_reaches_remote_clone_after_bundle_creation(
     assert actions == ["upload", "prepare"]
     assert result["result"]["source_commit"] == request["commit"]
     assert Path(result["result"]["path"], "input.txt").read_text() == "immutable source"
+
+
+def test_bpt_plan_uses_observed_allowed_ref_and_rejects_other_sources(prepared):
+    remote, _, request = prepared
+    root = remote.owned_root(request["task"])
+    assert remote.dependency_plan(root)["sonic"]["ref"] == "1.1.0"
+    build = root / "cpp3rdlib/rapidjson/BUILD"
+    build.parent.mkdir(parents=True)
+    build.write_text('deps=["middleware/sonic-cpp:1.0.0@//middleware/sonic-cpp:sonic-cpp"]')
+    plan = remote.dependency_plan(root)
+    assert plan["sonic"]["ref"] == "1.0.0"
+    assert plan["sonic"]["declaration"]["sha256"] == remote.sha_file(build)
+    assert remote.checked_dependency("sonic", plan["sonic"])["ref"] == "1.0.0"
+    with pytest.raises(ValueError, match="allowlist"):
+        remote.checked_dependency("sonic", {"repo": "evil/repo", "ref": "1.0.0"})
+    with pytest.raises(ValueError, match="allowlist"):
+        remote.checked_dependency("sonic", {"repo": "middleware/sonic-cpp", "ref": "2.0.0"})
+    remote.write_json(root / "dependencies.json", {"sonic": {"ref": "1.1.0"}})
+    with pytest.raises(RuntimeError, match="does not match"):
+        remote.bpt_declarations(root, require=True)
+
+
+def test_sonic_bundle_and_git_rewrite_follow_actual_parent_version(prepared):
+    import os
+
+    remote, source, request = prepared
+    root = remote.owned_root(request["task"])
+    build = root / "cpp3rdlib/rapidjson/BUILD"
+    build.parent.mkdir(parents=True)
+    build.write_text('deps=["middleware/sonic-cpp:1.0.0@//middleware/sonic-cpp:sonic-cpp"]')
+    git(source, "branch", "1.0.0")
+    data = {"task": request["task"], "dependency": "sonic", "commit": request["commit"]}
+    bundle = Path(remote.dependency_target(data)["path"])
+    git(source, "bundle", "create", str(bundle), "refs/heads/1.0.0")
+    data["bundle_sha256"] = remote.sha_file(bundle)
+    result = remote.prepare_dependency(data)
+    assert result["ref"] == "1.0.0" and result["source_commit"] == request["commit"]
+    assert remote.bpt_declarations(root, require=True)["sonic"]["ref"] == "1.0.0"
+    env = os.environ.copy()
+    remote.dependency_environment(root, env)
+    target = root / "sonic-client"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "1.0.0", "git@code.byted.org:middleware/sonic-cpp", str(target)],
+        env=env,
+        check=True,
+    )
+    assert git(target, "rev-parse", "HEAD") == request["commit"]
