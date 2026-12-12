@@ -292,6 +292,13 @@ class PermissionOptions(Options):
     mcp: McpPermissions = Field(default_factory=McpPermissions)
 
 
+class SessionTitleOptions(Options):
+    # Model-assisted naming is optional; deterministic topic titles remain available offline.
+    use_model: bool = True
+    timeout_seconds: float = Field(default=8, ge=0.1, le=30)
+    max_tokens: int = Field(default=256, ge=32, le=1024)
+
+
 class Config(Options):
     # 本机唯一配置根；CLI、非空环境覆盖与 JSON 合并后再交给所有适配器。
     agents: Agents = Field(default_factory=Agents)
@@ -304,6 +311,7 @@ class Config(Options):
     prompt_cache: PromptCacheOptions = Field(default_factory=PromptCacheOptions)
     understanding: UnderstandingOptions = Field(default_factory=UnderstandingOptions)
     permissions: PermissionOptions = Field(default_factory=PermissionOptions)
+    session_titles: SessionTitleOptions = Field(default_factory=SessionTitleOptions)
 
     def validate_credentials(self):
         # 只做可启动前提检查，不在报错里回显 Key，也不声称接口实际认证成功。

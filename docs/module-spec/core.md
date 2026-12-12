@@ -1,4 +1,4 @@
-# Kaki 核心契约（当前v0.7.1）
+# Kaki 核心契约（当前v0.7.2）
 
 此文档对应当前实现。桌面层契约见 [app.md](app.md)，当前操作指南见 [../app-guide.md](../app-guide.md)，原有内核详解见 [../kaki-agent-guide.md](../kaki-agent-guide.md)。运行语言 Python 3.12，同一会话最多单活跃Turn；默认独立worktree允许同源仓库多会话并发；边界检查不是 OS 沙箱。
 
@@ -196,3 +196,26 @@ Understanding不再使用JointAnalysis或共享一次请求。Intent/QueryPlan�
 回归覆盖真实Git工作树的同文件并行读写、原index/HEAD保留、准备取消重试、跨实例恢复、Session HTTP/WS路由、独立MCP/快照目录、v4备份与授权保留、实际SDK请求次数、前缀与失败回退。历史章节按版本保留，涉及当前并发/配额/Schema时以本节和对应模块契约为准。
 
 v0.7接单增加 `Store.accept_turn(...,execution_root=None)` 可选内部参数，由Runtime传入实际目录；turn.started事件新增execution_root。BEGIN IMMEDIATE短事务内统一校验原始request_id、归档状态、同Session活跃Turn和已绑定目录，避免异步导航校验后发生归档/目录竞争；重复请求仍返回原事实，不重放工具。无业务I/O进入该事务。工作树路径除项目归属外还绑定Session目录前缀，不能通过复制记录指向另一会话。
+
+
+## v0.7.2 首任务摘要命名
+
+`session_titles.py`是窄的可选导航能力，App/TUI/run共用；不创建Turn、不改变用户消息、理解配额、业务工具Schema或权限。第一次接受普通任务时，Store在同一事务写原始user/Turn和本地主题标题，替代旧`text[:50]`。有既往普通任务Turn、显式自定义名称、人工改名记录或`/compact`时不自动改名。历史会话不批量重写，SQLite仍schema5，无新增列或迁移。
+
+配置`sessionTitles`（也接受snake_case）：`useModel=true`、`timeoutSeconds=8`（0.1–30）、`maxTokens=256`（32–1024）。缺字段沿用默认；`useModel=false`仍生成本地主题标题，只关闭付费精炼。构造点Config.SessionTitleOptions；Runtime._turn读取，环境覆盖照旧跳过空值。例：`{"sessionTitles":{"useModel":false}}`。
+
+普通首任务可在后台额外调用一次主模型：kind=`session_title`、scope=session_id、max_attempts=1，仅私有`kaki_session_title(title)`，不执行任何业务工具。固定指令/Schema与动态task分开，独立PrefixGuard family，不修改main前缀；不消费intent/rewrite各3次额度。模型使用脱敏后至多4000字符的首任务文本，无历史/工具输出，输出1–32个可见字符；拒绝整段原文、控制/双向字符、凭据、URL等。私有完整响应只用来更新标题，模型尝试/usage照常记入model_calls及该Turn汇总，不能把总calls当作main iteration。
+
+Runtime拥有并等待有8秒上限的命名Task；主任务正常返回后如仍在生成，保持收尾状态到它完成/回退，然后保存usage/唯一终态。用户取消向下取消并等待命名Task，程序关闭不遗留请求。网络、超时、格式、可选存储/通知失败均保留本地标题，不把代码任务转失败；已经产生的费用仍以真实usage或unknown记账。崩溃后不自动重发命名请求，恢复仍使用已提交标题。
+
+持久接口与事件：
+
+|接口/结构|字段与默认|语义及构造/消费|
+|---|---|---|
+|session.title事件|title:string、source:local/model、message_id:int|Store._accept_turn写local；_apply_session_title写model；不含重复prompt，消费者是标题审计/seed|
+|session.renamed事件|title:string、source=user|Store._rename_session写；持久标记人工覆盖，模型不得越过|
+|Store.title_seed(session,turn)|dict或None|仅相同Session/首Turn的本地命名记录；普通后续Turn无seed|
+|Store.apply_session_title(session,turn,expected,title)|bool|短BEGIN IMMEDIATE中复核归属/seed/原任务/当前名称/归档/人工改名，再CAS写标题；无模型/网络I/O进入锁|
+|Runtime session.title实时事件|session_id、title、source=model|App按wid/sid刷新权威detail/侧栏，TUI显示命名记录；模型结果不能直接改DOM|
+
+人工改名优先，即使改走后又改回原名称，也不能被迟到模型结果覆盖。此能力不是通用重命名历史功能。行为验证见test_session_titles.py：首任务/后续任务/自定义/原文/幂等/竞争/恢复/格式/超时/取消及失败隔离。

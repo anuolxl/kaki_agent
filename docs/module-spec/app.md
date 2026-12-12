@@ -179,3 +179,10 @@ flowchart TD
 模型层没有新增远端微服务或多Agent调度。两个理解请求的quota按组件/Turn独立，也不与另一个会话共用。API身份、Origin/Host、Cookie/Bearer和工具权限保护不变。
 
 前端pendingRequests与composerDrafts以workspace/session键保存，composerKey标识输入框当前归属；切换会话保存未发送草稿，A的迟到send/stop响应不清空或禁用B。草稿为窗口内存态，不作为数据库事实。单个Runtime关闭失败时Controller仍等待其它Runtime释放后再报告错误，不能提前宣告全部关闭。
+
+
+## v0.7.2 会话标题
+
+新会话默认显示“新会话”，首任务接受事务产生主题短标题，独立限时模型可再精炼一次；不再把前50字符当标题。正文和侧栏preview仍保留真实任务，title只用于导航。显式名称与人工重命名不覆盖，后续Turn不改名；旧会话不迁移。Config、事件、CAS及失败边界见core.md的v0.7.2节。
+
+AppController.observe对session.title发送reload，客户端按当前wid/sid读取Store.detail与session_summaries，避免A的命名结果覆盖B。界面已有textContent渲染，标题不会作为HTML。TUI显示新命名事件，/sessions可查看持久标题。等待首任务命名时仍属finishing，直到Runtime与外层_execute返回才显示完成。

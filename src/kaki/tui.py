@@ -189,6 +189,8 @@ class KakiApp(App):
                     self.phase("running", "◉ 本轮任务正在运行 · 请等待，或点击停止本轮")
                     await self.bubble(str(d["message_id"]), "user", d["text"])
                     self.query_one("#status", Static).update("任务运行中…")
+                elif event.type == "session.title":
+                    self.query_one("#tools", RichLog).write("会话名称：" + d["title"])
                 elif event.type == "model.started":
                     self.query_one("#status", Static).update(
                         f"模型调用 · 第{d['iteration']}轮 · 当前输入估算{self.current_estimate} tokens"

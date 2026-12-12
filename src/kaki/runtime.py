@@ -333,6 +333,7 @@ class Runtime:
         result = None
         user = None
         warnings = []
+        title_job = None
         # 首次获准变更前才捕获；已有副作用不会因取消而隐式撤回。
         before = None
         after = None
@@ -377,6 +378,10 @@ class Runtime:
             await self.emit(
                 "turn.started", turn, {"session_id": self.session_id, "message_id": user.id, "text": text}
             )
+            if self.config.session_titles.use_model:
+                from .session_titles import refine_title
+
+                title_job = asyncio.create_task(refine_title(self, user), name="kaki-session-title")
             # 3. 原始历史保持完整；当前输入另传，避免在模型窗口中重复加入。
             history = [m for m in await self.store.run("messages", self.session_id) if m.id != user.id]
             if text.strip() == "/compact":
@@ -436,6 +441,8 @@ class Runtime:
                     request,
                     before_mutation,
                 )
+            if title_job:
+                await title_job
         except asyncio.CancelledError:
             if not turn:
                 raise
@@ -461,6 +468,9 @@ class Runtime:
             )
         finally:
             try:
+                if title_job and not title_job.done():
+                    title_job.cancel()
+                    await asyncio.gather(title_job, return_exceptions=True)
                 if result and turn:
                     if self.question and not self.question["future"].done():
                         self.question["future"].cancel()

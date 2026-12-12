@@ -2,6 +2,8 @@
 
 Python 3.12 本地编码 Agent。默认打开简易桌面 App：工作区与会话侧栏、多轮对话、流式 Markdown、明确的运行/收尾/完成/停止/失败状态。通过 Right Code 的 OpenAI Responses 兼容接口调用模型；保留文件与 Shell 工具、Playwright MCP、本地 Skills、会话持久化、上下文规划/归档、项目记忆和独立 Git 快照。Textual TUI 仍可显式启动。
 
+v0.7.2为新会话的首次任务生成简短摘要名称，保留原始任务；独立限时模型精炼失败时本地回退，人工改名优先，后续消息不改名。`sessionTitles.useModel=false`可仅用本地主题标题。详细行为与配置见[App指南](docs/app-guide.md#会话自动命名v072)与[核心契约](docs/module-spec/core.md#v072-首任务摘要命名)。
+
 v0.7 支持同一工作区的多会话同时执行：每个会话独立Runtime与Git worktree，停止和输入只作用于该会话，修改留在自己的分支，不自动写回源仓库。App显示执行目录，TUI可用`/workspace`查看。意图识别与Query改写分别调用模型，独立quota默认各3次（含首次和重试），失败各自回退。当前契约见[会话隔离](docs/module-spec/session-isolation.md)与[任务理解](docs/module-spec/understanding.md)。升级前退出旧App/TUI；数据库先备份再升到schema5。
 
 v0.6.6 增加会话级授权：创建会话时可选“完全授权 / 按需确认”，默认完全授权，后续多轮和重启沿用本会话选择；现有会话可在右上角菜单切换。工作区右侧“×”可移除失效/闲置项目，保留代码和会话数据。升级前退出旧App/TUI；SQLite自动备份后升级到schema4，旧会话保留按需确认。详见[App操作指南](docs/app-guide.md)。
@@ -24,7 +26,7 @@ v0.5 默认启用更强的[稳定请求前缀](docs/module-spec/prompt-cache.md)
 
 ## 安装与本机部署
 
-需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）；macOS原生入口还需要Xcode Command Line Tools（`clang`）。本机固定部署源码为 `/Users/bytedance/github/kaki_agent-v0.3`（目录名保留，当前版本0.7.1），全局 `kaki-agent`/`kaki-app` 指向该目录。主源码仓为 `/Users/bytedance/github/kaki_agent`。
+需要 Git、uv、ripgrep、Node.js/npm，以及 Google Chrome（浏览器 MCP 使用独立 profile）；macOS原生入口还需要Xcode Command Line Tools（`clang`）。本机固定部署源码为 `/Users/bytedance/github/kaki_agent-v0.3`（目录名保留，当前版本0.7.2），全局 `kaki-agent`/`kaki-app` 指向该目录。主源码仓为 `/Users/bytedance/github/kaki_agent`。
 
 ```bash
 cd /Users/bytedance/github/kaki_agent-v0.3

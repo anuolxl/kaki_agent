@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from kaki.session_titles import local_title, valid_title
 from kaki.types import TERMINAL, KakiError, Message, ModelResponse, ToolResult, TurnResult, now, uid
 
 # SQL 表定义是真实协议数据，注释不改字符串内容；各表职责见 core.md。
@@ -231,6 +232,45 @@ class Store:
             raise KakiError("会话标题需要1–80个可见字符")
         with self.db:
             self.db.execute("UPDATE sessions SET title=?,updated=? WHERE id=?", (title, now(), session))
+            self._event(session, "", "session.renamed", {"title": title, "source": "user"})
+
+    def _title_seed(self, session: str, turn: str):
+        self._session(session)
+        row = self.db.execute(
+            "SELECT payload FROM events WHERE session_id=? AND turn_id=? AND type='session.title' ORDER BY seq LIMIT 1",
+            (session, turn),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _apply_session_title(self, session: str, turn: str, expected: str, title: str) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            current = self._session(session)
+            seed = self._title_seed(session, turn)
+            task = self.db.execute(
+                "SELECT text FROM turns WHERE id=? AND session_id=?", (turn, session)
+            ).fetchone()
+            # INVARIANT: manual naming wins, even if renamed away and back while the model waited.
+            manual = self.db.execute(
+                "SELECT 1 FROM events WHERE session_id=? AND type='session.renamed'", (session,)
+            ).fetchone()
+            if (
+                not seed
+                or not task
+                or manual
+                or current["archived"]
+                or current["title"] != expected
+                or not valid_title(title, task[0])
+            ):
+                return False
+            self.db.execute("UPDATE sessions SET title=?,updated=? WHERE id=?", (title, now(), session))
+            self._event(
+                session,
+                turn,
+                "session.title",
+                {"title": title, "source": "model", "message_id": seed["message_id"]},
+            )
+        return True
 
     def _archive_session(self, session: str, archived: bool):
         # 软归档保留消息、工具与快照；活跃任务的会话不能归档。
@@ -308,16 +348,33 @@ class Store:
                 and execution.get("path") != execution_root
             ):
                 raise KakiError("会话执行目录已改变，请重新准备后再发送")
+            first_task = not self.db.execute(
+                "SELECT 1 FROM turns WHERE session_id=? AND trim(text)<>'/compact' LIMIT 1", (session,)
+            ).fetchone()
+            manual_title = self.db.execute(
+                "SELECT 1 FROM events WHERE session_id=? AND type='session.renamed'", (session,)
+            ).fetchone()
             turn = uid("t_")
             self.db.execute(
                 "INSERT INTO turns(id,session_id,request_id,status,text,created) VALUES(?,?,?,?,?,?)",
                 (turn, session, request_id, "running", text, now()),
             )
             message = self._append(session, turn, Message("user", text))
-            self.db.execute(
-                "UPDATE sessions SET updated=?,title=CASE WHEN title='新会话' THEN ? ELSE title END WHERE id=?",
-                (now(), text[:50], session),
-            )
+            self.db.execute("UPDATE sessions SET updated=? WHERE id=?", (now(), session))
+            if (
+                first_task
+                and metadata["title"] == "新会话"
+                and not manual_title
+                and text.strip() != "/compact"
+            ):
+                title = local_title(text)
+                self.db.execute("UPDATE sessions SET title=? WHERE id=?", (title, session))
+                self._event(
+                    session,
+                    turn,
+                    "session.title",
+                    {"title": title, "source": "local", "message_id": message.id},
+                )
             self._event(
                 session,
                 turn,

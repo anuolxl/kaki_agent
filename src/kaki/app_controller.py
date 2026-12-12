@@ -249,6 +249,7 @@ class AppController:
             reload=event.type
             in {
                 "turn.started",
+                "session.title",
                 "model.committed",
                 "tool.started",
                 "tool.finished",
