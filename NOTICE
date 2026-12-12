@@ -1,0 +1,7 @@
+Kaki Agent
+Copyright 2026 Kaki contributors.
+
+Licensed under the Apache License, Version 2.0.
+The full license text is included in LICENSE.
+
+Third-party packages retain their respective licenses and are pinned in uv.lock.
