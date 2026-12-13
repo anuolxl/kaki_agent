@@ -21,9 +21,18 @@ uv run python scripts/install_macos_app.py
 open "$HOME/Applications/Kaki.app"
 ```
 
-`~/Applications/Kaki.app` 可以放到 Dock。v0.7.1使用真正的Kaki原生入口，Dock悬停名为Kaki；Finder、Dock、侧栏、欢迎页和回答头像统一采用黑白灰褐布偶猫。它绑定当前Python安装，不能单独复制到其他机器使用；移动/删除uv工具环境后需重新安装。升级前先完成/停止当前任务并退出旧App/TUI，避免旧进程继续使用旧源码或数据库。
+`~/Applications/Kaki.app` 可以放到 Dock。v0.7.1使用真正的Kaki原生入口，Dock悬停名为Kaki；Finder、Dock、侧栏、欢迎页和回答头像统一采用用户提供的蓝眼睛布偶猫Kaki图案。它绑定当前Python安装，不能单独复制到其他机器使用；移动/删除uv工具环境后需重新安装。升级前先完成/停止当前任务并退出旧App/TUI，避免旧进程继续使用旧源码或数据库。
 
 如果Dock仍保留此前固定的Python图标，退出旧窗口后从`~/Applications/Kaki.app`启动新版本；把旧Python项目从Dock移除，再将Kaki固定即可。不要通过清空会话库或杀掉系统Dock刷新图标。重新生成入口的命令是`uv run python scripts/install_macos_app.py`；旧的Kaki启动器会保存到`~/.kaki/backups/`。图标源文件和生成说明见[布偶猫品牌资源](branding.md)，启动细节见[App契约](module-spec/app.md#v071-macos身份与布偶猫图标)。
+
+升级前先核对全局入口实际导入的源码，不能只检查当前终端目录中的图片。默认uv安装位置可以这样确认；若配置了自定义`UV_TOOL_DIR`，改用`kaki-app`首行shebang指定的解释器：
+
+```bash
+head -n 1 "$(command -v kaki-app)"
+~/.local/share/uv/tools/kaki-agent/bin/python -c 'import kaki; from kaki.macos_app import ICON; print(kaki.__file__); print(ICON)'
+```
+
+图标变更需同时提交`resources/kaki-ragdoll.png`和`ui/icon.png`，再更新上述实际运行副本并重新执行安装器。检查运行副本源图与`~/Applications/Kaki.app/Contents/Resources/Kaki.png`的SHA256一致；网页`/assets/icon.png`应与运行副本的`ui/icon.png`一致。旧目录的未提交变更不会随Git升级进入新运行副本。最后等待当前任务完成、退出旧App再重启；单实例复用可能仍把命令指向旧进程，HTTP的`no-store`不能替换旧进程已载入的Cocoa图标。
 
 从任意终端明确指定目标仓库：
 
