@@ -15,8 +15,8 @@
 ## 更新与重新安装
 
 ```bash
-python scripts/install_macos_app.py
+uv run python scripts/install_macos_app.py
 open "$HOME/Applications/Kaki.app"
 ```
 
-安装器绑定已安装的kaki-app解释器。启动器signature包含图标源文件字节，换图后会自动重建匹配的bundle；图标替换不要求修改Agent版本号。旧的自有Kaki.app保存在KAKI_HOME/backups。任务空闲时重启App，使Cocoa运行时图标和网页资源重新加载；不通过清空会话数据或重启系统Dock刷新图标。
+安装器从`uv tool dir --bin`定位已安装的kaki-app解释器，不受`uv run`的开发venv PATH影响；其它环境可显式指定`--executable`。启动器signature包含图标源文件字节，换图后会自动重建匹配的bundle；图标替换不要求修改Agent版本号。旧的自有Kaki.app保存在KAKI_HOME/backups。任务空闲时重启App，使Cocoa运行时图标和网页资源重新加载；不通过清空会话数据或重启系统Dock刷新图标。

@@ -111,7 +111,7 @@ flowchart TD
 
 `--browser`、`--no-open`和TUI不进入原生bootstrap。终端原生启动优先复用`~/Applications/Kaki.app`，要求绑定解释器和资源签名一致；不匹配时构建`KAKI_HOME/app/launchers/<signature前20位>/Kaki.app`，避免开发环境覆盖已安装App。初次构建需要Xcode Command Line Tools/clang；后续匹配直接复用。编译超时60秒；失败给出重新安装指引，不静默回退成Python图标。此包仍是绑定本机uv环境的用户级App，不是可随意分发的自包含/notarized安装包。
 
-接口：`descriptor()->dict`解析当前Python共享库并计算签名；`install_bundle(destination:Path,value=None)->Path`构建/复用bundle；`matches(bundle,value)->bool`核对描述符、bundle id、可执行文件及ICNS；`current_bundle()->Path|null`通过dyld真实入口识别当前bundle；`reexec_native(cwd,config_path,resume,model,port)`转入原生进程或在已匹配时返回。安装脚本根据已安装`kaki-app`的shebang选择解释器，不能将临时开发venv写入用户Finder入口。
+接口：`descriptor()->dict`解析当前Python共享库并计算签名；`install_bundle(destination:Path,value=None)->Path`构建/复用bundle；`matches(bundle,value)->bool`核对描述符、bundle id、可执行文件及ICNS；`current_bundle()->Path|null`通过dyld真实入口识别当前bundle；`reexec_native(cwd,config_path,resume,model,port)`转入原生进程或在已匹配时返回。安装脚本根据已安装`kaki-app`的shebang选择解释器，不能将临时开发venv写入用户Finder入口。默认入口由`default_executable()->Path`通过`uv tool dir --bin`定位，尊重uv的自定义工具目录，避免`uv run`将项目`.venv/bin`置于PATH首位后的遮蔽；没有uv时才沿PATH定位普通安装。uv查询失败或返回相对路径时明确报错，不静默绑定开发环境；显式`--executable`优先且不触发默认查询。
 
 `Contents/Resources/launcher.json`是安装派生数据，不含密钥、不进入用户配置和SQLite：
 
