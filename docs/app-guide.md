@@ -25,7 +25,7 @@ open "$HOME/Applications/Kaki.app"
 
 如果Dock仍保留此前固定的Python图标，退出旧窗口后从`~/Applications/Kaki.app`启动新版本；把旧Python项目从Dock移除，再将Kaki固定即可。不要通过清空会话库或杀掉系统Dock刷新图标。重新生成入口的命令是`uv run python scripts/install_macos_app.py`；旧的Kaki启动器会保存到`~/.kaki/backups/`。图标源文件和生成说明见[布偶猫品牌资源](branding.md)，启动细节见[App契约](module-spec/app.md#v071-macos身份与布偶猫图标)。
 
-升级前先核对全局入口实际导入的源码，不能只检查当前终端目录中的图片。默认uv安装位置可以这样确认；若配置了自定义`UV_TOOL_DIR`，改用`kaki-app`首行shebang指定的解释器：
+安装器默认通过`uv tool dir --bin`寻找已安装的`kaki-app`，不会被`uv run`注入的开发`.venv/bin`遮蔽。需要绑定其它环境时显式传`--executable /absolute/path/to/kaki-app`；uv查询失败会提示修复或显式指定，不静默选择开发环境。升级前仍应核对全局入口实际导入的源码，不能只检查当前终端目录中的图片。默认uv安装位置可以这样确认；若配置了自定义`UV_TOOL_DIR`，改用`kaki-app`首行shebang指定的解释器：
 
 ```bash
 head -n 1 "$(command -v kaki-app)"

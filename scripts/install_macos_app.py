@@ -12,6 +12,21 @@ from pathlib import Path
 from kaki.macos_app import install_bundle
 
 
+def default_executable():
+    # uv run prepends the project venv to PATH; resolve the installed tool directory first.
+    uv = shutil.which("uv")
+    if not uv:
+        return Path(shutil.which("kaki-app") or Path.home() / ".local/bin/kaki-app")
+    try:
+        result = subprocess.run([uv, "tool", "dir", "--bin"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SystemExit("Cannot locate the uv tool entry; pass --executable explicitly") from None
+    directory = result.stdout.strip()
+    if result.returncode or not directory or not Path(directory).is_absolute():
+        raise SystemExit("Cannot locate the uv tool entry; pass --executable explicitly")
+    return Path(directory) / "kaki-app"
+
+
 def install(destination: Path, executable: Path):
     if not executable.is_file():
         raise SystemExit("Install kaki-agent with uv tool install first")
@@ -34,10 +49,11 @@ def main():
     parser.add_argument(
         "--executable",
         type=Path,
-        default=Path(shutil.which("kaki-app") or Path.home() / ".local/bin/kaki-app"),
+        help="Installed kaki-app entry; defaults to the uv tool bin directory",
     )
     args = parser.parse_args()
-    install(args.destination.expanduser().absolute(), args.executable.expanduser().absolute())
+    executable = args.executable if args.executable is not None else default_executable()
+    install(args.destination.expanduser().absolute(), executable.expanduser().absolute())
 
 
 if __name__ == "__main__":

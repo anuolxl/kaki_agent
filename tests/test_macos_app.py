@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import plistlib
@@ -12,6 +13,52 @@ from PIL import Image
 
 from kaki import __version__
 from kaki.macos_app import BUNDLE_ID, ICON, install_bundle
+
+
+@pytest.fixture
+def installer():
+    path = Path(__file__).parents[1] / "scripts/install_macos_app.py"
+    spec = importlib.util.spec_from_file_location("kaki_install_macos_app", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_installer_selects_global_tool_when_uv_run_shadows_path(installer, tmp_path, monkeypatch):
+    uv = tmp_path / "uv"
+    project_entry = tmp_path / "project/.venv/bin/kaki-app"
+    tool_bin = tmp_path / "custom-tool-bin"
+    monkeypatch.setattr(installer.shutil, "which", lambda name: str(uv if name == "uv" else project_entry))
+    monkeypatch.setattr(
+        installer.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, str(tool_bin) + "\n", ""),
+    )
+    assert installer.default_executable() == tool_bin / "kaki-app"
+
+
+@pytest.mark.parametrize("code,directory", [(1, ""), (0, "relative-directory")])
+def test_installer_refuses_unknown_uv_tool_directory(installer, tmp_path, monkeypatch, code, directory):
+    monkeypatch.setattr(installer.shutil, "which", lambda _: str(tmp_path / "uv"))
+    monkeypatch.setattr(
+        installer.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], code, directory, ""),
+    )
+    with pytest.raises(SystemExit, match="--executable"):
+        installer.default_executable()
+
+
+def test_explicit_installer_entry_does_not_require_uv_lookup(installer, tmp_path, monkeypatch):
+    entry, destination = tmp_path / "custom/kaki-app", tmp_path / "Kaki.app"
+    monkeypatch.setattr(
+        sys, "argv", ["installer", "--executable", str(entry), "--destination", str(destination)]
+    )
+    monkeypatch.setattr(installer, "default_executable", lambda: pytest.fail("unexpected uv lookup"))
+    installed = []
+    monkeypatch.setattr(installer, "install", lambda *args: installed.append(args))
+    installer.main()
+    assert installed == [(destination, entry)]
 
 
 def test_ragdoll_assets_are_packaged_and_not_empty():
