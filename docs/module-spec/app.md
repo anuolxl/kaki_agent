@@ -127,9 +127,9 @@ flowchart TD
 
 启动器的Objective-C autorelease pool必须在调用Py_BytesMain**之前**排空：该API返回时Python已经finalize，之后释放持有PyObjC对象的外层pool会回调不存在的解释器。Python任务和Cocoa关闭仍按原NativeService收尾，不能用强杀规避退出崩溃。此约束由真实原生进程SIGINT退出130测试覆盖。
 
-源图与提示词见[品牌资源](../branding.md)。`webview.start(icon=...)`在当前pywebview Cocoa后端读取PNG并调用NSApp.setApplicationIconImage_；身份由原生bundle负责，运行时图像由相同源图负责。网页通过受限`/assets/icon.png`路由加载，明确image/png MIME，不开放任意本地文件。
+源图与派生说明见[品牌资源](../branding.md)。`webview.start(icon=...)`在当前pywebview Cocoa后端读取PNG并调用NSApp.setApplicationIconImage_；身份由原生bundle负责，运行时图像由相同源图负责。网页通过受限`/assets/icon.png`路由加载，明确image/png MIME，不开放任意本地文件。
 
-测试样例：test_macos_app检查RGBA透明度、真实Mach-O、Info.plist/manifest、重复安装缓存、拒绝非自有App和旧版备份；显式`KAKI_TEST_NATIVE=1`检查真实NSRunningApplication名称、bundle id/路径、图标非空及退出130。test_app_process继续验证同PID单实例和HTTP停止，test_app_server验证PNG响应。Linux CI跳过macOS专属用例，其余接口/资源正常验证。
+测试样例：test_macos_app检查RGBA尺寸、有效像素、真实Mach-O、Info.plist/manifest、重复安装缓存、拒绝非自有App和旧版备份；显式`KAKI_TEST_NATIVE=1`检查真实NSRunningApplication名称、bundle id/路径、图标非空及退出130。test_app_process继续验证同PID单实例和HTTP停止，test_app_server验证PNG响应。Linux CI跳过macOS专属用例，其余接口/资源正常验证。
 
 外部API依据：[Python Py_BytesMain](https://docs.python.org/3.12/c-api/init.html#c.Py_BytesMain)、[Apple bundle结构](https://developer.apple.com/library/archive/documentation/CoreFoundation/Conceptual/CFBundles/BundleTypes/BundleTypes.html)；图标接口行为另核对安装版pywebview 6.2.1的platforms/cocoa.py。
 

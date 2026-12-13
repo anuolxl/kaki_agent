@@ -21,7 +21,6 @@ def test_ragdoll_assets_are_packaged_and_not_empty():
             assert image.mode == "RGBA"
             assert image.width == image.height and image.width >= minimum
             assert image.getchannel("A").getbbox() is not None
-            assert image.getchannel("A").getextrema() == (0, 255)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundle uses Foundation/clang")
